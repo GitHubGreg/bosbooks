@@ -30,11 +30,11 @@ describe("RouteErrorScreen", () => {
   });
 
   it.each(["/portal", "/view/invoice/123", "/checkout/deposit", "/c/deposit", "/sign/abc"])(
-    "keeps the plain link on the client page %s",
+    "does not offer a problem report on the client page %s",
     (path) => {
       const html = errorScreenAt(path);
-      expect(html).toContain(`href="${FEEDBACK_URL}"`);
-      expect(html).not.toMatch(/<button[^>]*>Report a problem<\/button>/);
+      expect(html).not.toContain(FEEDBACK_URL);
+      expect(html).not.toContain("Report a problem");
     },
   );
 });

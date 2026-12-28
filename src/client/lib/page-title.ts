@@ -1,7 +1,8 @@
 // Browser tab titles: "Invoices · BosBooks", "Invoice 0042 · BosBooks" (pages may set a more specific
 // title with usePageTitle), "Profit and Loss · BosBooks".
 import { useEffect } from "react";
-import { APP_NAME } from "../../shared/app-info";
+import { APP_NAME, CLIENT_FACING_NAME } from "../../shared/app-info";
+import { isPublicPath } from "./public-path";
 
 const SECTION_TITLES: Record<string, string> = {
   "": "Dashboard",
@@ -91,9 +92,23 @@ export function titleForPath(pathname: string): string {
   return one;
 }
 
-export function formatPageTitle(title: string): string {
+function titleAppName(pathname: string): string {
+  if (
+    isPublicPath(pathname) ||
+    pathname === "/login" ||
+    pathname.startsWith("/login") ||
+    pathname === "/reset-password"
+  ) {
+    return CLIENT_FACING_NAME;
+  }
+  return APP_NAME;
+}
+
+export function formatPageTitle(title: string, pathname?: string): string {
+  const path = pathname ?? (typeof window !== "undefined" ? window.location.pathname : "");
+  const name = titleAppName(path);
   const t = title.trim();
-  return t ? `${t} · ${APP_NAME}` : APP_NAME;
+  return t ? `${t} · ${name}` : name;
 }
 
 /** Sets the tab title while the calling component is mounted ("Invoice 0042 · BosBooks"). */

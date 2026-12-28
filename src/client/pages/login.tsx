@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { setTabBusiness } from "../lib/tab-business";
 import type { FormEvent, ReactNode } from "react";
-import { APP_NAME, FEEDBACK_URL } from "../../shared/app-info";
+import { CLIENT_FACING_NAME } from "../../shared/app-info";
 import { LogoMark } from "../components/Logo";
 import { ApiError, apiGet, apiSend, errorMessage } from "../lib/api";
 import { takeOidcError } from "../lib/oidc-error";
@@ -14,16 +14,11 @@ export function AuthLayout({ children, wide = false }: { children: ReactNode; wi
     <div className="auth-page">
       <main className={`auth-card${wide ? " wide" : ""}`}>
         <div className="auth-brand">
-          <LogoMark size={36} />
-          <span className="auth-brand-name">{APP_NAME}</span>
+          <LogoMark size={36} title={CLIENT_FACING_NAME} />
+          <span className="auth-brand-name">{CLIENT_FACING_NAME}</span>
         </div>
         {children}
       </main>
-      <footer className="auth-footer">
-        <a href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer">
-          Feedback & bug reports
-        </a>
-      </footer>
     </div>
   );
 }
@@ -582,10 +577,10 @@ function ResetPasswordForm({
           You've been invited to{" "}
           {businessName ? (
             <>
-              join <strong>{businessName}</strong> on {APP_NAME}
+              join <strong>{businessName}</strong> on {CLIENT_FACING_NAME}
             </>
           ) : (
-            APP_NAME
+            CLIENT_FACING_NAME
           )}
           . Choose a password to finish setting up your account, or sign in if you already have one.
         </p>
@@ -635,7 +630,7 @@ function ResetPasswordForm({
             setError(null);
           }}
         >
-          Already have a {APP_NAME} account? Sign in to accept
+          Already have a {CLIENT_FACING_NAME} account? Sign in to accept
         </button>
       ) : null}
       <button type="button" className="link-btn" onClick={onDone}>
@@ -715,7 +710,7 @@ function InviteSignInForm({
     <form onSubmit={handleSubmit} className="auth-form" noValidate>
       <h1 className="auth-title">Sign in to accept</h1>
       <p className="muted" style={{ marginTop: 0 }}>
-        Sign in with your {APP_NAME} account to{" "}
+        Sign in with your {CLIENT_FACING_NAME} account to{" "}
         {businessName ? (
           <>
             join <strong>{businessName}</strong>
@@ -767,7 +762,7 @@ function InviteSignInForm({
         {submitting ? "Signing in…" : "Sign in and accept"}
       </button>
       <button type="button" className="link-btn" onClick={onSetPassword}>
-        New to {APP_NAME}? Set your password instead
+        New to {CLIENT_FACING_NAME}? Set your password instead
       </button>
     </form>
   );

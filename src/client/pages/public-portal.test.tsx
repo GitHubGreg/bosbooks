@@ -12,7 +12,9 @@ describe("PortalShell", () => {
       </PortalShell>,
     );
     expect(html).toContain("Connectez-vous pour voir tous vos documents");
-    expect(html).toContain("Propulsé par BosBooks");
+    expect(html).toContain("Propulsé par AwakenSolutions Billing");
+    expect(html).not.toContain("Feedback");
+    expect(html).not.toContain("Commentaires");
     expect(html).not.toContain("Sign in to see all your documents");
   });
 
@@ -23,7 +25,8 @@ describe("PortalShell", () => {
       </PortalShell>,
     );
     expect(html).toContain("Sign in to see all your documents");
-    expect(html).toContain("Powered by BosBooks");
+    expect(html).toContain("Powered by AwakenSolutions Billing");
+    expect(html).not.toContain("Feedback");
   });
 });
 

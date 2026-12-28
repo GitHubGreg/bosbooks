@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, useRouter } from "@tanstack/react-router";
 import type { ErrorComponentProps } from "@tanstack/react-router";
-import { APP_NAME, FEEDBACK_URL } from "../../shared/app-info";
+import { APP_NAME } from "../../shared/app-info";
 import { errorMessage } from "../lib/api";
 import { reportClientError } from "../lib/error-tracking";
 import { isPublicPath } from "../lib/public-path";
@@ -47,12 +47,7 @@ export function RouteErrorScreen({ error, reset }: ErrorComponentProps) {
           <Link to="/" className="btn">
             Go to Dashboard
           </Link>
-          {/* Clients aren't sent to the bug form: their pages keep the plain link. */}
-          {isPublicPath(router.state.location.pathname) ? (
-            <a className="btn ghost" href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer">
-              Report a problem
-            </a>
-          ) : (
+          {isPublicPath(router.state.location.pathname) ? null : (
             <button type="button" className="btn ghost" onClick={() => setFeedbackOpen(true)}>
               Report a problem
             </button>

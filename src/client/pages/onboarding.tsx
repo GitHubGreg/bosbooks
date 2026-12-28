@@ -3,7 +3,7 @@ import type { FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Check } from "lucide-react";
-import { APP_NAME } from "../../shared/app-info";
+import { APP_NAME, CLIENT_FACING_NAME } from "../../shared/app-info";
 import { IMPORT_GUIDE_URL, IMPORT_PAGE_PATH } from "../lib/docs-links";
 import { apiGet, apiSend, errorMessage } from "../lib/api";
 import { MIN_PASSWORD_LENGTH, browserTimezone, passwordProblem } from "../lib/session";
@@ -364,7 +364,7 @@ export function OnboardingWizard({ onFinished }: { onFinished: () => Promise<voi
 
       {step === "business" ? (
         <form className="auth-form" onSubmit={submitBusiness} noValidate>
-          <h1 className="auth-title">Welcome to {APP_NAME}</h1>
+          <h1 className="auth-title">Welcome to {CLIENT_FACING_NAME}</h1>
           <p className="muted" style={{ marginTop: 0 }}>
             Let's set up your business. You can change any of this later in Settings.
           </p>

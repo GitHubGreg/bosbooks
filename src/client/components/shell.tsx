@@ -209,7 +209,7 @@ function ArchivedTag({ row }: { row: Record<string, unknown> }) {
 function useDefaultPageTitle(pathname: string, signedIn: boolean) {
   const wording = useEstimateWording(signedIn);
   useLayoutEffect(() => {
-    document.title = formatPageTitle(wording(titleForPath(pathname)));
+    document.title = formatPageTitle(wording(titleForPath(pathname)), pathname);
   }, [pathname, wording, signedIn]);
 }
 

@@ -23,7 +23,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import { Download, FileText, Image as ImageIcon, Paperclip } from "lucide-react";
 import { usePageTitle } from "../lib/page-title";
-import { APP_NAME, FEEDBACK_URL } from "../../shared/app-info";
+import { CLIENT_FACING_NAME } from "../../shared/app-info";
 import { todayISO } from "../../shared/business";
 import { checkoutLinkTotalsMinor, checkoutMinorNumber } from "../../shared/checkout-link-pricing";
 import { documentTranslator } from "../../shared/document-i18n";
@@ -109,10 +109,7 @@ function PortalFooter({ t }: { t?: Translate }) {
           ·{" "}
         </>
       )}
-      {t ? t("poweredBy", { name: APP_NAME }) : `Powered by ${APP_NAME}`} ·{" "}
-      <a href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer" style={{ color: "inherit" }}>
-        {t ? t("feedback") : "Feedback"}
-      </a>
+      {t ? t("poweredBy", { name: CLIENT_FACING_NAME }) : `Powered by ${CLIENT_FACING_NAME}`}
     </footer>
   );
 }

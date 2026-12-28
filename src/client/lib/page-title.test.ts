@@ -26,5 +26,10 @@ describe("titleForPath", () => {
     expect(titleForPath("/payments/checkout-links")).toBe("Checkout Links");
     expect(titleForPath("/view/estimate/123")).toBe("Estimate");
     expect(formatPageTitle("New Recurring Template")).toBe("New Recurring Template · BosBooks");
+    expect(formatPageTitle("Sign in", "/login")).toBe("Sign in · AwakenSolutions Billing");
+    expect(formatPageTitle("Invoice", "/view/invoice/123")).toBe(
+      "Invoice · AwakenSolutions Billing",
+    );
+    expect(formatPageTitle("Sign in", "/portal")).toBe("Sign in · AwakenSolutions Billing");
   });
 });
