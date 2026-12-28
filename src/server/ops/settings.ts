@@ -28,6 +28,7 @@ import {
   sendEmail,
 } from "../services/email-service";
 import type { EmailTransportConfig } from "../services/email-service";
+import { parseServiceAccountKey } from "../services/google-service-account";
 import {
   EMAIL_TEMPLATE_IDS,
   emailTemplateType,
@@ -337,6 +338,21 @@ export function assertBusinessEmailChangeAllowed(ctx: OpContext, nextEmail: unkn
   );
 }
 
+/** A Google Workspace key that is saved must be a service account's JSON key file, or the save is a 400. */
+function assertGmailKeyReadable(db: OpContext["db"], body: Record<string, unknown>): void {
+  if (typeof body.apiKey !== "string" || !body.apiKey.trim()) return;
+  const stored = (readSettings(db) as Record<string, any>).emails?.provider;
+  const provider = String(body.provider ?? stored ?? "")
+    .trim()
+    .toLowerCase();
+  if (provider !== "gmail") return;
+  const parsed = parseServiceAccountKey(body.apiKey);
+  if ("error" in parsed) {
+    const reason = parsed.error.charAt(0).toUpperCase() + parsed.error.slice(1);
+    throw new OpError(400, `${reason}.`, { fields: ["apiKey"] });
+  }
+}
+
 /** The transport fields `body` would change (a secret: any value but empty, which keeps it). */
 function changedEmailTransportFields(db: OpContext["db"], body: Record<string, unknown>): string[] {
   const current = (readSettings(db) as Record<string, any>).emails ?? {};
@@ -588,6 +604,7 @@ export const updateSection = defineOp({
         ...clean
       } = body;
       body = normalizeEmailTransportFields(clean);
+      assertGmailKeyReadable(ctx.db, body);
       const changed = changedEmailTransportFields(ctx.db, body);
       if (changed.length > 0) {
         if (auth.member.role !== "owner")

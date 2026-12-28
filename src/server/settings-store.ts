@@ -118,9 +118,9 @@ const DEFAULT_SETTINGS: Record<string, Section> = {
     smtpUser: "",
     smtpPass: "",
     smtpFrom: "",
-    /** "smtp" (default), "cloudflare", "resend" or "postmark". */
+    /** "smtp" (default), "cloudflare", "resend", "postmark" or "gmail" (Google Workspace). */
     provider: "",
-    /** API key / server token for the HTTP providers (write-only secret). */
+    /** API key / server token for the HTTP providers, or Google's service account JSON key (write-only secret). */
     apiKey: "",
   },
   ai: {

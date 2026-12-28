@@ -154,7 +154,7 @@ new Worker version with it. `cf deploy` keeps secrets that are already set.
 
 ```sh
 openssl rand -base64 32 | pnpm exec cf workers secrets update SETTINGS_ENCRYPTION_KEY --type secret_text
-pnpm exec cf workers secrets update EMAIL_API_KEY --type secret_text           # with EMAIL_PROVIDER=resend|postmark
+pnpm exec cf workers secrets update EMAIL_API_KEY --type secret_text           # with EMAIL_PROVIDER=resend|postmark|gmail
 pnpm exec cf workers secrets update STRIPE_SECRET_KEY --type secret_text
 pnpm exec cf workers secrets update STRIPE_WEBHOOK_SECRET --type secret_text   # webhook URL: <APP_URL>/api/webhooks/stripe
 ```
@@ -203,6 +203,10 @@ Pick the provider in Settings → Email, or pin it with `EMAIL_PROVIDER`.
   simulates the binding and logs each message instead of sending it.
 - **HTTP providers:** `EMAIL_PROVIDER=resend` or `postmark`, plus the
   `EMAIL_API_KEY` secret.
+- **Google Workspace:** `EMAIL_PROVIDER=gmail`, plus a service account's JSON
+  key as the `EMAIL_API_KEY` secret. It needs domain-wide delegation for the
+  `gmail.send` scope: see
+  [Google Workspace](configuration.md#google-workspace-service-account).
 - **SMTP (any provider):** set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` (or use
   Settings → Email). The Worker connects with Cloudflare TCP sockets: port 465
   (TLS) or 587 (STARTTLS, required before credentials are sent). Cloudflare

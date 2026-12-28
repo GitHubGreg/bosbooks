@@ -212,7 +212,7 @@ export function AppsPage() {
           description={
             emails.configured === true
               ? `Invoices, estimates and reminders go out through ${emailProviderName(emailProvider)}.`
-              : "Send invoices, estimates and reminders through SMTP, Cloudflare Email Service, Resend or Postmark."
+              : "Send invoices, estimates and reminders through SMTP, Cloudflare Email Service, Resend, Postmark or Google Workspace."
           }
           status={emailStatus}
           action={

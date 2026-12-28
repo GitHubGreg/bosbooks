@@ -28,6 +28,13 @@ import {
   portalUrlFor,
 } from "./document-assets";
 import { emailAttachmentAllowance, emailTooLarge } from "./email-size";
+import {
+  GMAIL_SEND_URL,
+  gmailAccessToken,
+  gmailErrorMessage,
+  parseServiceAccountKey,
+} from "./google-service-account";
+import type { ServiceAccountKey } from "./google-service-account";
 import { loadProposalImages } from "./proposal-images";
 import {
   generateClientStatementPdfBuffer,
@@ -112,7 +119,7 @@ export type SmtpConfig = {
 /** Which transport delivers mail, and its settings. */
 export type EmailTransportConfig = SmtpConfig & {
   provider: EmailProvider;
-  /** API key / server token for HTTP providers (Resend, Postmark). */
+  /** API key / server token for HTTP providers (Resend, Postmark), or Google's service account JSON key. */
   apiKey: string | null;
   /** The public demo: messages are kept in the app instead of sent (src/server/demo/outbox.ts). */
   capture?: (email: CapturedEmail) => void;
@@ -336,7 +343,9 @@ function readEnv(name: string): string | undefined {
 
 function normalizeProvider(value: string | null): EmailProvider | null {
   const v = (value ?? "").trim().toLowerCase();
-  return v === "smtp" || v === "cloudflare" || v === "resend" || v === "postmark" ? v : null;
+  return v === "smtp" || v === "cloudflare" || v === "resend" || v === "postmark" || v === "gmail"
+    ? v
+    : null;
 }
 
 /** Whether mail goes out from the business email: no EMAIL_FROM, SMTP_FROM or Settings → Email From address. */
@@ -432,6 +441,10 @@ export function emailSetupProblem(db: DatabaseClient): string | null {
     return emailBinding !== null
       ? null
       : "this Worker has no EMAIL binding for Cloudflare Email Service";
+  if (cfg.provider === "gmail") {
+    const parsed = parseServiceAccountKey(cfg.apiKey);
+    return "error" in parsed ? parsed.error : null;
+  }
   return cfg.apiKey ? null : `no ${name} API key`;
 }
 
@@ -478,7 +491,8 @@ export function installEmailConfig(db: DatabaseClient): EmailTransportConfig | n
   };
   if (provider === "smtp" && !host) return null;
   if (provider === "cloudflare" && !emailBinding) return null;
-  if ((provider === "resend" || provider === "postmark") && !apiKey) return null;
+  if ((provider === "resend" || provider === "postmark" || provider === "gmail") && !apiKey)
+    return null;
   return cfg.from ? cfg : null;
 }
 
@@ -506,7 +520,9 @@ export function businessEmailIsInstallOwned(db: DatabaseClient): boolean {
     str(readEnv("EMAIL_API_KEY")) ??
     (cfg.provider === "resend"
       ? str(readEnv("RESEND_API_KEY"))
-      : str(readEnv("POSTMARK_SERVER_TOKEN")));
+      : cfg.provider === "postmark"
+        ? str(readEnv("POSTMARK_SERVER_TOKEN"))
+        : null);
   return envKey !== null && cfg.apiKey === envKey;
 }
 
@@ -559,6 +575,10 @@ export function createEmailTransport(cfg: EmailTransportConfig): EmailTransport 
     return emailBinding ? createCloudflareTransport(emailBinding) : null;
   if (cfg.provider === "resend") return cfg.apiKey ? createResendTransport(cfg.apiKey) : null;
   if (cfg.provider === "postmark") return cfg.apiKey ? createPostmarkTransport(cfg.apiKey) : null;
+  if (cfg.provider === "gmail") {
+    const parsed = parseServiceAccountKey(cfg.apiKey);
+    return "key" in parsed ? createGmailTransport(parsed.key) : null;
+  }
   if (!cfg.host) return null;
   return {
     provider: "smtp",
@@ -730,6 +750,44 @@ function createPostmarkTransport(serverToken: string): EmailTransport {
         );
       }
       return { response: `Postmark id ${json.MessageID ?? "unknown"}` };
+    },
+  };
+}
+
+/** Google Workspace: the Gmail API, as the From address's user (src/server/services/google-service-account.ts). */
+function createGmailTransport(key: ServiceAccountKey): EmailTransport {
+  return {
+    provider: "gmail",
+    label: "Google Workspace (Gmail API)",
+    async send(m) {
+      let token: string;
+      try {
+        token = await gmailAccessToken(key, m.from);
+      } catch (err) {
+        throw new Error(
+          `Google Workspace refused to send: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      const res = await fetch(GMAIL_SEND_URL, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "message/rfc822" },
+        body: buildMimeMessage(m),
+        redirect: "manual",
+        signal: AbortSignal.timeout(30000),
+      });
+      const text = await res.text().catch(() => "");
+      if (!res.ok)
+        throw new Error(
+          `Google Workspace rejected the message (${res.status}): ${gmailErrorMessage(res.status, text)}`,
+        );
+      let id = "unknown";
+      try {
+        const json = JSON.parse(text) as { id?: unknown };
+        if (typeof json.id === "string") id = json.id;
+      } catch {
+        // not JSON
+      }
+      return { response: `Gmail API id ${id}` };
     },
   };
 }

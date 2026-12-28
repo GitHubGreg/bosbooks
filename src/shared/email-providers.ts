@@ -1,5 +1,5 @@
 /** The ways BosBooks sends email (Settings → Email). Plain data, safe for client and server. */
-export type EmailProvider = "smtp" | "cloudflare" | "resend" | "postmark";
+export type EmailProvider = "smtp" | "cloudflare" | "resend" | "postmark" | "gmail";
 
 /** Short names, for status text such as "Configured (Cloudflare Email Service)". */
 export const EMAIL_PROVIDER_NAMES: Record<EmailProvider, string> = {
@@ -7,6 +7,7 @@ export const EMAIL_PROVIDER_NAMES: Record<EmailProvider, string> = {
   cloudflare: "Cloudflare Email Service",
   resend: "Resend",
   postmark: "Postmark",
+  gmail: "Google Workspace",
 };
 
 /** The provider's name, or "Email" for a value that isn't one. */

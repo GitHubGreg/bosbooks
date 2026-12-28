@@ -294,7 +294,7 @@ FreshBooks help: [email notifications](https://support.freshbooks.com/hc/en-us/a
 | Client emails                             | ✅ Yes | Payment receipt, replies to their comments, a credit added for them and a refund (of an online payment, or of a credit). In the client's language.                                                                       |
 | Custom email templates, reply-to, Cc self | ✅ Yes | Every client email has a template: subject, message, signature and reply-to, with its merge fields listed in Settings → Email. Left empty, the built-in text is translated per client; your own text is sent as written. |
 | Sent email log                            | ✅ Yes |                                                                                                                                                                                                                          |
-| Your own email provider                   | ✅ Yes | SMTP, Cloudflare Email Service, Resend or Postmark ([Email](configuration.md#email)).                                                                                                                                    |
+| Your own email provider                   | ✅ Yes | SMTP, Cloudflare Email Service, Resend, Postmark or Google Workspace ([Email](configuration.md#email)).                                                                                                                  |
 
 ## Mobile
 

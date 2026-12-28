@@ -27,7 +27,7 @@
 # Email: Cloudflare Email Service (the EMAIL binding; `pnpm run dev` only logs
 # the messages), an HTTP provider ...
 # EMAIL_PROVIDER=cloudflare
-# EMAIL_PROVIDER=resend
+# EMAIL_PROVIDER=resend          # or postmark, or gmail (EMAIL_API_KEY: a Google service account's JSON key)
 # EMAIL_API_KEY=
 # EMAIL_FROM=billing@example.com
 # ... or SMTP (port 465 TLS or 587 STARTTLS). Also configurable in Settings → Email.
