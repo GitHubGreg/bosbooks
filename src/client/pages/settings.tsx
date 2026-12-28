@@ -1,6 +1,7 @@
 import { StripeSavedCardsLink } from "./settings/stripe-saved-cards";
 import { tabUrl } from "../lib/tab-business";
 import { EMAIL_PROVIDER_NAMES } from "../../shared/email-providers";
+import { parseServiceAccountKey } from "../../shared/google-service-account-key";
 import {
   DATE_FORMAT_CHOICES,
   fieldDateFormat,
@@ -673,10 +674,11 @@ const EMAIL_PROVIDER_OPTION_LABELS: Record<EmailProvider, string> = {
   cloudflare: "Cloudflare Email Service (no API key; Workers Paid plan)",
   resend: "Resend API",
   postmark: "Postmark API",
+  gmail: "Google Workspace (service account, Gmail API)",
 };
 function emailProvider(v: unknown): EmailProvider {
   const p = String(v ?? "").toLowerCase();
-  return p === "cloudflare" || p === "resend" || p === "postmark" ? p : "smtp";
+  return p === "cloudflare" || p === "resend" || p === "postmark" || p === "gmail" ? p : "smtp";
 }
 
 /** Secret fields per settings section, left out of the settings export. */
@@ -1536,6 +1538,11 @@ export function SettingsDetailPage() {
       const port = Number(str("smtpPort"));
       if (!Number.isInteger(port) || port < 1 || port > 65535)
         return at("smtpPort", "SMTP port must be a number between 1 and 65535");
+    }
+    if (section === "emails" && emailProvider(form.provider) === "gmail" && str("apiKey").trim()) {
+      const parsed = parseServiceAccountKey(str("apiKey"));
+      if ("error" in parsed)
+        return at("apiKey", parsed.error.charAt(0).toUpperCase() + parsed.error.slice(1));
     }
     return null;
   };
@@ -2537,10 +2544,10 @@ export function SettingsDetailPage() {
                   >
                     {APP_NAME} sends invoices, estimates and reminders over SMTP, which works with
                     almost any email provider (Gmail, Fastmail, Amazon SES, Mailgun, SendGrid,
-                    Postmark, Resend…), or through Cloudflare Email Service, Resend or Postmark
-                    directly. Until email is configured, sending is disabled and nothing is recorded
-                    as sent. SMTP needs port 587 (STARTTLS) or 465 (TLS); port 25 is blocked on
-                    Cloudflare.
+                    Postmark, Resend…), or through Cloudflare Email Service, Resend, Postmark or
+                    Google Workspace directly. Until email is configured, sending is disabled and
+                    nothing is recorded as sent. SMTP needs port 587 (STARTTLS) or 465 (TLS); port
+                    25 is blocked on Cloudflare.
                   </p>
                 </div>
                 <button
@@ -2625,6 +2632,39 @@ export function SettingsDetailPage() {
                       plan it only reaches addresses verified in your Cloudflare account. Use{" "}
                       <strong>Send Test Email</strong> after saving to check it.
                     </div>
+                  ) : provider === "gmail" ? (
+                    <>
+                      <div
+                        style={{
+                          gridColumn: "1 / -1",
+                          fontSize: 13,
+                          color: "var(--text-muted)",
+                          lineHeight: 1.5,
+                        }}
+                      >
+                        Sends as the From address through the Gmail API, with a Google Cloud service
+                        account that may only send mail. In Google Cloud, turn on the{" "}
+                        <strong>Gmail API</strong>, then create a service account and a{" "}
+                        <strong>JSON key</strong> for it. In the Google Admin console, under{" "}
+                        <strong>
+                          Security → Access and data control → API controls → Domain-wide delegation
+                        </strong>
+                        , add the service account&apos;s client ID with the scope{" "}
+                        <code>https://www.googleapis.com/auth/gmail.send</code>. The From address
+                        must be a user in your Workspace. The key can send as any user there, so
+                        keep it for {APP_NAME} only. Use <strong>Send Test Email</strong> after
+                        saving to check it.
+                      </div>
+                      <SecretField
+                        label="Service Account JSON Key"
+                        value={form.apiKey as string | null | undefined}
+                        isSet={bool("apiKeySet") && provider === savedProvider}
+                        onChange={set("apiKey")}
+                        placeholder='Paste the whole key file: {"type": "service_account", …}'
+                        error={fieldError("apiKey")}
+                        disabled={!isOwner}
+                      />
+                    </>
                   ) : (
                     <SecretField
                       label={provider === "postmark" ? "Postmark Server Token" : "Resend API Key"}

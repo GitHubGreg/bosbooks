@@ -12,12 +12,15 @@ const MiB = 1024 * 1024;
  * - Resend: "Emails can be no larger than 40MB (including attachments after Base64 encoding)"
  *   (resend.com/docs/dashboard/emails/attachments)
  * - SMTP: the server decides; 25 MB is what most accept (Gmail, Microsoft 365's default).
+ * - Google Workspace (Gmail API): "You can send up to 25 MB in attachments"
+ *   (support.google.com/mail/answer/6584)
  */
 export const EMAIL_MESSAGE_LIMITS: Record<EmailProvider, number> = {
   postmark: 10 * MiB,
   cloudflare: 25 * MiB,
   resend: 40 * MiB,
   smtp: 25 * MiB,
+  gmail: 25 * MiB,
 };
 
 /**

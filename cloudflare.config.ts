@@ -17,15 +17,15 @@
 //   ALLOWED_ORIGINS           extra origins allowed to call the API with credentials (comma separated)
 //   ENVIRONMENT               "development" locally (relaxes origin checks, shows error details). `cf dev`
 //                             sets it; builds use "production"
-//   EMAIL_PROVIDER            smtp | cloudflare | resend | postmark (default smtp; SMTP uses cloudflare:sockets,
-//                             cloudflare uses the EMAIL binding below)
+//   EMAIL_PROVIDER            smtp | cloudflare | resend | postmark | gmail (default smtp; SMTP uses cloudflare:sockets,
+//                             cloudflare uses the EMAIL binding below, gmail a Google Workspace service account)
 //   EMAIL_FROM                sender address (defaults to the business email in Settings)
 //   APP_EVENTS_RETENTION_DAYS days to keep the activity log (default 365, 0 = forever; financial
 //                             audit entries are kept at least 7 years)
 // Secrets:
 //   SETTINGS_ENCRYPTION_KEY   32+ chars; encrypts secrets saved in Settings, bank credentials and the
 //                             FreshBooks import's secret and tokens (required to connect FreshBooks)
-//   EMAIL_API_KEY             Resend API key or Postmark server token
+//   EMAIL_API_KEY             Resend API key, Postmark server token, or a Google service account's JSON key
 //   SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS, SMTP_FROM  (or set SMTP in Settings → Email)
 //   STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET   online payments (webhook: /api/webhooks/stripe). Both are
 //                             required, then switch Stripe on in Settings → Payments

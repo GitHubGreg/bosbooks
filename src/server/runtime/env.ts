@@ -168,8 +168,9 @@ const VarsSchema = z
     APP_EVENTS_RETENTION_DAYS: numeric("APP_EVENTS_RETENTION_DAYS"),
     EMAIL_PROVIDER: optionalString.refine(
       (v) =>
-        v === undefined || ["smtp", "cloudflare", "resend", "postmark"].includes(v.toLowerCase()),
-      "EMAIL_PROVIDER must be smtp, cloudflare, resend or postmark",
+        v === undefined ||
+        ["smtp", "cloudflare", "resend", "postmark", "gmail"].includes(v.toLowerCase()),
+      "EMAIL_PROVIDER must be smtp, cloudflare, resend, postmark or gmail",
     ),
     SMTP_PORT: numeric("SMTP_PORT"),
     BOSBOOKS_ENCRYPTION_KEY: optionalString.refine(

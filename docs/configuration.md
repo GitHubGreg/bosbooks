@@ -18,8 +18,8 @@ logs (`pnpm exec cf observability tail --worker freshbos`).
 | `ALLOWED_ORIGINS`                                                 | var    | Extra origins allowed to call the API with credentials (comma separated)                                                                                                                                                                                                                    |
 | `APP_EVENTS_RETENTION_DAYS`                                       | var    | Days to keep the activity log. Default 365, `0` keeps it forever. Changes to financial records, settings, banking and team members (the audit trail) are kept at least 7 years (2,562 days) whatever this says, and the log's 100,000-row cap never removes them                            |
 | `SETTINGS_ENCRYPTION_KEY`                                         | secret | 32+ characters. Encrypts secrets saved in Settings (SMTP password, API keys), live bank credentials and the FreshBooks import's client secret and tokens. Required to connect a bank through SimpleFIN or Plaid, and to connect FreshBooks in production                                    |
-| `EMAIL_PROVIDER`                                                  | var    | `smtp` (default), `cloudflare`, `resend` or `postmark`. Overrides the choice in Settings → Email                                                                                                                                                                                            |
-| `EMAIL_API_KEY`                                                   | secret | Resend API key or Postmark server token                                                                                                                                                                                                                                                     |
+| `EMAIL_PROVIDER`                                                  | var    | `smtp` (default), `cloudflare`, `resend`, `postmark` or `gmail` (Google Workspace). Overrides the choice in Settings → Email                                                                                                                                                                |
+| `EMAIL_API_KEY`                                                   | secret | Resend API key, Postmark server token, or the whole JSON key of a Google service account (`gmail`)                                                                                                                                                                                          |
 | `RESEND_API_KEY`, `POSTMARK_SERVER_TOKEN`                         | secret | The Resend key or the Postmark token, used for that provider when `EMAIL_API_KEY` is unset. Either one is used instead of a key saved in Settings → Email                                                                                                                                   |
 | `EMAIL_FROM` / `SMTP_FROM`                                        | var    | Sender address. Defaults to the business email in Settings                                                                                                                                                                                                                                  |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` | secret | SMTP server. Can also be set in Settings → Email                                                                                                                                                                                                                                            |
@@ -79,9 +79,52 @@ Choose a provider in Settings → Email (or with `EMAIL_PROVIDER`).
   customers needs the Workers Paid plan.
 - **Resend** or **Postmark** over their HTTP APIs, with `EMAIL_API_KEY` (or
   `RESEND_API_KEY` / `POSTMARK_SERVER_TOKEN`) or the key entered in Settings.
+- **Google Workspace** sends as one of your Workspace users through the Gmail
+  API, with a service account that may only send mail. See
+  [Google Workspace](#google-workspace-service-account) below.
 
 Without any email configuration, sending is disabled and the app says so;
 nothing is marked as sent.
+
+### Google Workspace (service account)
+
+Mail goes out from your own Workspace mailbox, so it is in that user's Sent
+folder and is authenticated like the rest of your domain's Gmail. Gmail over SMTP needs an app
+password, which Google advises against and revokes when the account's password
+changes. Signing in to Gmail's SMTP server with a service account needs
+Google's full mail scope, which can read mail too. The Gmail API only needs
+`gmail.send`.
+
+1. In [Google Cloud](https://console.cloud.google.com/), pick or create a
+   project and turn on the **Gmail API** (APIs & Services → Library).
+2. Create a service account (IAM & Admin → Service accounts). It needs no
+   roles. Under **Keys**, add a key of type **JSON**. Google downloads it once.
+3. In the [Google Admin console](https://admin.google.com/), open **Security →
+   Access and data control → API controls → Manage Domain Wide Delegation**,
+   click **Add new**, and enter the service account's **client ID** (the
+   number in the key's `client_id`) with the scope
+   `https://www.googleapis.com/auth/gmail.send`. This takes a super admin. It
+   usually works within minutes, and can take up to 24 hours.
+4. In BosBooks, open Settings → Email, choose **Google Workspace**, paste the
+   whole JSON key file, and set the From address to a Workspace user's own
+   address (not an alias or a group). Save, then click **Send Test Email**.
+
+Or set `EMAIL_PROVIDER=gmail` and put the JSON key in the `EMAIL_API_KEY`
+secret, with `EMAIL_FROM` for the sender.
+
+The key is stored like an API key: encrypted with `SETTINGS_ENCRYPTION_KEY`,
+never shown again, and only an Owner can change it. BosBooks only sends the
+key's signature to `https://oauth2.googleapis.com/token`, whatever `token_uri`
+the file names.
+
+Domain-wide delegation lets the key send as **any** user in your Workspace, not
+only the From address. Use a service account made for BosBooks alone, and
+delete its key in Google Cloud if it leaks. A message can be up to 25 MB, and
+Google's daily sending limits for the user apply.
+
+If sending fails, the error says what Google refused: the delegation is missing
+(it names the client ID to add), Google doesn't know the From address or the
+service account, the Gmail API is turned off, or the key was deleted.
 
 Only an **Owner** can change how a business sends email: the provider, the
 SMTP server and its sign-in, the API key and the From address. Admins can
@@ -91,7 +134,7 @@ still edit the templates, reply-to address and signature.
 
 On an install with more than one business, set up email for the whole install
 with the Worker's variables: `EMAIL_PROVIDER` with `SMTP_HOST` / `SMTP_USER` /
-`SMTP_PASS`, or `EMAIL_API_KEY` (Resend or Postmark), and `EMAIL_FROM`. Or use
+`SMTP_PASS`, or `EMAIL_API_KEY` (Resend, Postmark or Google Workspace), and `EMAIL_FROM`. Or use
 Cloudflare Email Service (the Worker's `EMAIL` binding), which no business can
 read either.
 
