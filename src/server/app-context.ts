@@ -9,6 +9,7 @@ import type { DatabaseClient, SqliteDatabase } from "../db/d1-adapter";
 import { eq } from "drizzle-orm";
 import { appEvents, invoices } from "../db/schema";
 import { APP_NAME } from "../shared/app-info";
+import { APP_VERSION } from "../shared/version";
 import type { DemoConfig } from "./demo/config";
 import { captureDemoEmail } from "./demo/outbox";
 import { demoFileStorage } from "./demo/uploads";
@@ -17,11 +18,19 @@ import { queueNotificationEmails } from "./notifications/notification-emails";
 import { queueWebhookEvents } from "./webhooks/webhooks";
 import { isEncryptionEnabled } from "./security/secret-box";
 import type { TeamMemberRecord } from "./services/auth-service";
-import { ensureAuthTables, pruneAppEvents, purgeExpiredAuthRows } from "./services/auth-store";
+import {
+  ensureAuthTables,
+  getMeta,
+  pruneAppEvents,
+  purgeExpiredAuthRows,
+  setMeta,
+} from "./services/auth-store";
 import { sealStoredSecrets } from "./settings-store";
 import { configureDocumentAssets } from "./services/document-assets";
 import { createIdentity } from "./directory/identity";
 import type { Identity } from "./directory/identity";
+import type { RunPlugin } from "./plugins/sandbox";
+import { settleUpdateSteps } from "./update-steps";
 import type { DirectoryClient } from "./directory/service";
 
 /** Prune `app_events` and expired auth rows every this many event inserts (and once at startup). */
@@ -108,6 +117,8 @@ export type AppDeps = {
    * Object. Tests pass an in-process one (src/server/directory/test-directory.ts).
    */
   directory: DirectoryClient;
+  /** Runs a plugin in its sandbox (src/server/plugins/sandbox.ts). Undefined: plugins are off. */
+  runPlugin?: RunPlugin;
   /** This business's Durable Object name, as the directory knows it (default "primary"). */
   businessDoName?: string;
   /** stopPush (./notifications/push.ts) in another business, by its Durable Object's name. */
@@ -120,6 +131,12 @@ export type AppDeps = {
     doName: string,
     event: { type: string; source: string; payload: Record<string, unknown> },
   ) => Promise<void>;
+  /** Whether this business is deleted (./runtime/deletion.ts): only payment webhooks still run. */
+  isDeleted?: () => boolean;
+  /** Closes this business for deletion: `tellDirectory` runs once the object is marked. */
+  closeBusiness?: (tellDirectory: () => Promise<void>) => Promise<void>;
+  /** Opens a restored business again, by its Durable Object's name. Throws when it isn't open yet. */
+  reopenIn?: (doName: string) => Promise<void>;
 };
 
 export type AppServices = AppDeps & {
@@ -128,17 +145,24 @@ export type AppServices = AppDeps & {
   identity: Identity;
 };
 
+/** The version and UTC day the daily clean-up last ran for (app_meta). */
+const CLEANED_UP_KEY = "cleaned-up";
+
 /**
- * Startup housekeeping for a database: auth tables, expired sessions/tokens, old `app_events`, and
- * sealing any plaintext secrets once SETTINGS_ENCRYPTION_KEY is configured.
+ * Startup housekeeping for a database: auth tables, expired sessions/tokens, sealing any plaintext
+ * secrets once SETTINGS_ENCRYPTION_KEY is configured, and once a day old `app_events`.
  */
 export function prepareDatabase(deps: Pick<AppDeps, "db" | "sqlite" | "env">): void {
   ensureAuthTables(deps.sqlite);
   purgeExpiredAuthRows(deps.sqlite);
-  pruneAppEvents(deps.sqlite, { retentionDays: deps.env.eventRetentionDays });
   if (isEncryptionEnabled()) sealStoredSecrets(deps.db);
   // Books locked before period closes existed (#170): record today's settings for the locked dates.
   syncPeriodCloses(deps.db, { atStartup: true });
+  // The rest reads whole tables, and an idle object starts again at almost every request from an
+  // open tab: once a day, and after an update.
+  const today = `${APP_VERSION} ${new Date().toISOString().slice(0, 10)}`;
+  if (getMeta(deps.sqlite, CLEANED_UP_KEY) === today) return;
+  pruneAppEvents(deps.sqlite, { retentionDays: deps.env.eventRetentionDays });
   // Open JPY/UGX invoices made before whole-unit rounding (#459) are re-rounded, so Checkout can
   // charge them exactly. Never blocks startup.
   try {
@@ -149,6 +173,8 @@ export function prepareDatabase(deps: Pick<AppDeps, "db" | "sqlite" | "env">): v
       err instanceof Error ? err.message : err,
     );
   }
+  settleUpdateSteps(deps);
+  setMeta(deps.sqlite, CLEANED_UP_KEY, today);
 }
 
 /**

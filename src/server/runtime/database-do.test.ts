@@ -6,9 +6,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createDatabase, WORKER_SCHEMA_DDL } from "../../db/client";
 import { MIGRATIONS, migrateDatabase } from "../../db/migrations";
+import { scannedTables } from "../../db/test-scans";
+import type { Statement } from "../../db/test-scans";
 import { APP_COMMIT, APP_VERSION } from "../../shared/version";
 import { enterRecovery, LEGACY_MIGRATION_HOLD_KEY, MIGRATION_HOLD_KEY } from "../backups/recovery";
 import { listRestorePoints, recordRestorePoint } from "../backups/restore-points";
+import { getLatestJob } from "../freshbooks/import-job";
 import type { AppServices } from "../app-context";
 
 /** The objects a test reaches through the namespace, by name. */
@@ -587,6 +590,61 @@ describe("start-up at Cloudflare's free daily limit", () => {
   });
 });
 
+describe("what a start reads", () => {
+  // An idle object sleeps, and starts again at the next request: one open tab starts it thousands of
+  // times a day. Cloudflare counts every row a scan passes, against 5 million a day on the free plan.
+  it("reads no table from end to end that grows with the books", async () => {
+    const database = oldDatabase(0);
+    await start(database);
+    const { sql } = fakeStorage(database);
+    const ran: Statement[] = [];
+    const exec = (query: string, ...bindings: unknown[]) => {
+      ran.push({ query, bindings });
+      return sql.exec(query, ...bindings);
+    };
+    await start(database, {}, { sql: { databaseSize: 0, exec } });
+    expect(ran.length).toBeGreaterThan(20);
+    expect(scannedTables(database.sqlite, ran)).toEqual([]);
+    expect(ran.filter(({ query }) => /from schema_migrations/i.test(query))).toHaveLength(1);
+  });
+
+  it("cleans up once a day, and again after an update", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-28T10:00:00Z") });
+    try {
+      const database = oldDatabase(0);
+      const { sqlite } = database;
+      const events = () =>
+        (sqlite.prepare("SELECT count(*) AS n FROM app_events").get() as { n: number }).n;
+      const addOldEvent = () =>
+        sqlite
+          .prepare(
+            "INSERT INTO app_events (type, source, payload_json, received_at) VALUES ('auth.login', 'app', '{}', '2020-01-01T00:00:00.000Z')",
+          )
+          .run();
+      addOldEvent();
+      await start(database);
+      expect(events()).toBe(0);
+
+      addOldEvent();
+      vi.setSystemTime(new Date("2026-12-28T23:00:00Z"));
+      await start(database);
+      expect(events()).toBe(1);
+      vi.setSystemTime(new Date("2026-12-29T00:10:00Z"));
+      await start(database);
+      expect(events()).toBe(0);
+
+      addOldEvent();
+      sqlite
+        .prepare("UPDATE app_meta SET value = '0.0.1 2026-12-29' WHERE key = 'cleaned-up'")
+        .run();
+      await start(database);
+      expect(events()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("alarm scheduling", () => {
   it.each([
     { name: "keeps a nearer alarm set during delivery", during: 5000, next: 60000, expected: 5000 },
@@ -706,6 +764,87 @@ describe("which business an object is", () => {
     });
     expect(wrong).toMatchObject({ ok: false, status: 503 });
   });
+});
+
+describe("a FreshBooks import at Cloudflare's daily write limit", () => {
+  it("says so after a restart, when the alarm that would resume it is refused", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const database = createDatabase(":memory:");
+    database.sqlite.exec(WORKER_SCHEMA_DDL);
+    migrateDatabase(database.sqlite);
+    database.sqlite
+      .prepare(
+        `INSERT INTO freshbooks_import_jobs (id, status, mode, business_id, step_index, page, cursor,
+           attempts, next_run_at, progress_json, errors_json, created_at, updated_at)
+         VALUES ('job-1', 'running', 'merge', '77', 2, 5, 'c-9', 0, 1, '{"resources":[],"files":{}}', '[]', '2027-01-01', '2027-01-01')`,
+      )
+      .run();
+    // Every write is refused, so "failed" can't be saved either.
+    database.sqlite.exec(
+      `CREATE TRIGGER refuse BEFORE UPDATE ON freshbooks_import_jobs BEGIN
+         SELECT RAISE(ABORT, 'Exceeded allowed rows written in Durable Objects free tier.'); END`,
+    );
+    const refused = vi.fn(async () => {
+      throw new Error("Exceeded allowed rows written in Durable Objects free tier.");
+    });
+    const { object } = await start(database, {}, { setAlarm: refused });
+    await vi.waitFor(() => expect(refused).toHaveBeenCalled());
+    const { sqlite } = (object as unknown as { services: AppServices }).services;
+    await vi.waitFor(() =>
+      expect(getLatestJob(sqlite)).toMatchObject({
+        status: "failed",
+        lastError: expect.stringContaining("the daily database limit of Cloudflare's free plan"),
+        step: { index: 2, page: 5 },
+      }),
+    );
+    expect(
+      database.sqlite.prepare("SELECT status, page, cursor FROM freshbooks_import_jobs").get(),
+    ).toEqual({ status: "running", page: 5, cursor: "c-9" });
+  });
+
+  it("says so when the alarm it waits for is refused at the end of a run", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const database = createDatabase(":memory:");
+    database.sqlite.exec(WORKER_SCHEMA_DDL);
+    migrateDatabase(database.sqlite);
+    database.sqlite
+      .prepare(
+        `INSERT INTO freshbooks_import_jobs (id, status, mode, business_id, step_index, page, cursor,
+           attempts, next_run_at, progress_json, errors_json, created_at, updated_at)
+         VALUES ('job-1', 'waiting', 'merge', '77', 2, 5, 'c-9', 1, ?, '{"resources":[],"files":{}}', '[]', '2027-01-01', '2027-01-01')`,
+      )
+      .run(Date.now() + 60_000);
+    const setAlarm = vi.fn(async () => {});
+    const { object } = await start(database, {}, { setAlarm });
+    setAlarm.mockRejectedValue(
+      new Error("Exceeded allowed rows written in Durable Objects free tier."),
+    );
+    // Still an error, so Cloudflare runs the alarm again for the other background work.
+    await expect(object.alarm()).rejects.toThrow("rows written");
+    const { sqlite } = (object as unknown as { services: AppServices }).services;
+    expect(getLatestJob(sqlite)).toMatchObject({
+      status: "failed",
+      lastError: expect.stringContaining("the daily database limit of Cloudflare's free plan"),
+    });
+  });
+});
+
+it("answers a request whose work is done when only the alarm after it is refused", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const database = createDatabase(":memory:");
+  database.sqlite.exec(WORKER_SCHEMA_DDL);
+  migrateDatabase(database.sqlite);
+  const setAlarm = vi.fn(async () => {});
+  const { object } = await start(database, {}, { setAlarm });
+  setAlarm
+    .mockClear()
+    .mockRejectedValueOnce(
+      new Error("Exceeded allowed rows written in Durable Objects free tier."),
+    );
+  // An email waits to be sent.
+  Object.assign(object, { notificationsAt: () => Date.now() });
+  expect((await object.call("system.health", undefined, meta)).ok).toBe(true);
+  expect(setAlarm).toHaveBeenCalledOnce();
 });
 
 describe("push notifications in another business", () => {

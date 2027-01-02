@@ -1,5 +1,5 @@
 import { StripeSavedCardsLink } from "./settings/stripe-saved-cards";
-import { tabUrl } from "../lib/tab-business";
+import { fileContentUrl } from "./documents/receipt";
 import { EMAIL_PROVIDER_NAMES } from "../../shared/email-providers";
 import { parseServiceAccountKey } from "../../shared/google-service-account-key";
 import {
@@ -31,6 +31,7 @@ import {
   ApiError,
   apiGet,
   ensureOk,
+  invalidateFinancialViews,
   useCreateResource,
   useDeleteResource,
   useResourceList,
@@ -38,6 +39,7 @@ import {
   useUpdateResource,
 } from "../lib/api";
 import { changedFields } from "../lib/changed-fields";
+import { LockedMonthsNotice } from "../components/LockedMonthsNotice";
 import { LoadError, Loading } from "../components/ui";
 import {
   DecimalField,
@@ -56,18 +58,23 @@ import {
   paymentTermsLabel,
 } from "../../shared/invoice-terms";
 import { useToast } from "../components/toast";
-import { PaperDocumentSheet, companyFromProfile } from "../components/kit";
+import { PaperDocumentSheet, TemplateThumbnail, companyFromProfile } from "../components/kit";
 import { addDaysISO } from "./documents/locale";
+import { BrandImageBox, bannerJpeg } from "./settings/brand-image";
 import { BrandPreviewFrame } from "./settings/brand-preview";
 import { NotificationSettings } from "./notification-settings";
 import { APP_NAME } from "../../shared/app-info";
 import { MIN_PASSWORD_LENGTH } from "../../shared/password-policy";
 import { timeWeekStart } from "../../shared/time-entry-times";
 import {
+  DEFAULT_DOCUMENT_BRAND,
   DOCUMENT_ACCENT_SWATCHES,
   DOCUMENT_FONT_OPTIONS,
   DOCUMENT_HEX_COLOR_ERROR,
+  DOCUMENT_TEMPLATE_OPTIONS,
   documentFontFrom,
+  documentTemplateFrom,
+  documentTemplateLabel,
 } from "../../shared/document-style";
 import {
   browserTimeZone,
@@ -85,6 +92,7 @@ import {
 } from "./settings/options";
 import { RemindersSettings } from "./settings/reminders";
 import { OidcSettingsSection } from "./settings/oidc";
+import { DeleteBusiness } from "./settings/delete-business";
 import { ErrorTrackingTest } from "./settings/error-tracking-test";
 import { ExpenseSettings } from "./settings/expenses";
 import { settingsToSave } from "./settings/changes";
@@ -206,7 +214,7 @@ const SECTIONS: SettingsSectionMeta[] = [
           width="16"
           height="6"
           rx="1.5"
-          fill="#fff"
+          fill="var(--surface)"
           stroke="var(--accent)"
           strokeWidth="1.5"
         />
@@ -231,12 +239,12 @@ const SECTIONS: SettingsSectionMeta[] = [
           width="26"
           height="24"
           rx="3"
-          fill="#f3e8ff"
-          stroke="var(--purple)"
+          fill="var(--accent-soft)"
+          stroke="var(--accent)"
           strokeWidth="1.8"
         />
-        <circle cx="13" cy="14" r="3" fill="var(--purple)" />
-        <path d="M7 27l7-7 5 5 5-6 5 8H7z" fill="#c084fc" />
+        <circle cx="13" cy="14" r="3" fill="var(--accent)" />
+        <path d="M7 27l7-7 5 5 5-6 5 8H7z" fill="var(--accent)" />
       </svg>
     ),
   },
@@ -318,15 +326,22 @@ const SECTIONS: SettingsSectionMeta[] = [
     desc: "Email clients about unpaid invoices and charge late fees automatically",
     icon: (
       <svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-        <circle cx="18" cy="19" r="12" fill="#fff4e5" stroke="#b45309" strokeWidth="1.8" />
+        <circle
+          cx="18"
+          cy="19"
+          r="12"
+          fill="var(--accent-soft)"
+          stroke="var(--accent)"
+          strokeWidth="1.8"
+        />
         <path
           d="M18 12v7l4.5 3"
-          stroke="#b45309"
+          stroke="var(--accent)"
           strokeWidth="2"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
-        <circle cx="27" cy="9" r="3.5" fill="var(--accent)" />
+        <circle cx="27" cy="9" r="3.5" fill="#36a902" />
       </svg>
     ),
   },
@@ -439,7 +454,7 @@ const SECTIONS: SettingsSectionMeta[] = [
   {
     id: "accounting",
     title: "Accounting",
-    desc: "Lock your books so closed periods can't change",
+    desc: "Accounting method for reports, and lock your books so closed periods can't change",
     icon: (
       <svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
         <rect
@@ -515,13 +530,13 @@ const SECTIONS: SettingsSectionMeta[] = [
           width="28"
           height="24"
           rx="4"
-          fill="#f3e8ff"
-          stroke="var(--purple)"
+          fill="var(--accent-soft)"
+          stroke="var(--accent)"
           strokeWidth="1.8"
         />
         <path
           d="M18 11l1.8 4.2L24 17l-4.2 1.8L18 23l-1.8-4.2L12 17l4.2-1.8L18 11z"
-          fill="var(--purple)"
+          fill="var(--accent)"
         />
         <circle cx="26" cy="11" r="1.6" fill="#36a902" />
         <circle cx="10" cy="24" r="1.3" fill="var(--accent)" />
@@ -580,13 +595,32 @@ const SECTIONS: SettingsSectionMeta[] = [
           stroke="var(--accent)"
           strokeWidth="1.8"
         />
-        <circle cx="27" cy="25" r="4" fill="#fff" stroke="#36a902" strokeWidth="1.8" />
+        <circle cx="27" cy="25" r="4" fill="var(--surface)" stroke="#36a902" strokeWidth="1.8" />
         <path
           d="M16 13.5L11 21.5M20 13.5l5 8M13 25h10"
           stroke="var(--accent)"
           strokeWidth="1.6"
           strokeLinecap="round"
         />
+      </svg>
+    ),
+  },
+  {
+    // Its own page (/settings/plugins, src/client/pages/plugins-settings.tsx). Everyone who logs time.
+    id: "plugins",
+    title: "Plugins",
+    desc: "Connect a time tracker to your own account here",
+    icon: (
+      <svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+        <path
+          d="M10 13h16v7a8 8 0 0 1-16 0v-7z"
+          fill="var(--accent-soft)"
+          stroke="var(--accent)"
+          strokeWidth="1.8"
+          strokeLinejoin="round"
+        />
+        <path d="M14 13V6M22 13V6" stroke="var(--accent)" strokeWidth="1.8" strokeLinecap="round" />
+        <path d="M18 28v4" stroke="#36a902" strokeWidth="1.8" strokeLinecap="round" />
       </svg>
     ),
   },
@@ -635,7 +669,7 @@ const SECTIONS: SettingsSectionMeta[] = [
           strokeWidth="1.8"
         />
         <path d="M7 18c0 2.5 4.9 4.5 11 4.5s11-2 11-4.5" stroke="var(--accent)" strokeWidth="1.6" />
-        <circle cx="27" cy="27" r="5" fill="#fff" stroke="#36a902" strokeWidth="1.8" />
+        <circle cx="27" cy="27" r="5" fill="var(--surface)" stroke="#36a902" strokeWidth="1.8" />
         <path
           d="M27 24.5V27l1.8 1.2"
           stroke="#36a902"
@@ -700,6 +734,12 @@ const EDITABLE_SECTIONS = new Set([
   "invoices",
   "accounting",
 ]);
+
+/** Settings → Accounting → Accounting method (#1554): the reports' default, as in FreshBooks. */
+const ACCOUNTING_METHOD_OPTIONS = [
+  { value: "accrual", label: "Accrual (Income Billed)" },
+  { value: "cash", label: "Cash (Payments Collected)" },
+];
 
 /** Settings → Time Tracking → Track time as (the server accepts the same values). */
 const TIME_ENTRY_FORMAT_OPTIONS = [
@@ -819,13 +859,12 @@ function useNormalizedSettings() {
         },
         brand: {
           accentColor: isValidHex(s(br.accentColor)) ? s(br.accentColor) : DEFAULT_ACCENT,
-          template: s(br.template, "Modern"),
+          template: documentTemplateFrom(br.template) ?? DEFAULT_DOCUMENT_BRAND.template,
           font: documentFontFrom(br.font) ?? documentFontFrom(br.themeFontName) ?? "sans",
           // The logo lives on the business (business.logoFileSourceId), which PDFs and the portal read.
           logoId: s(b.logoFileSourceId),
-          logoUrl: s(b.logoFileSourceId)
-            ? `/api/files/${encodeURIComponent(s(b.logoFileSourceId))}/content`
-            : "",
+          logoUrl: s(b.logoFileSourceId) ? fileContentUrl(s(b.logoFileSourceId)) : "",
+          bannerUrl: s(b.bannerFileSourceId) ? fileContentUrl(s(b.bannerFileSourceId)) : "",
           showLogo: br.showLogo !== false,
         },
         emails: {
@@ -928,6 +967,7 @@ function useNormalizedSettings() {
         },
         accounting: {
           financialLockDate: s(acc.financialLockDate).slice(0, 10),
+          accountingMethod: acc.accountingMethod === "cash" ? "cash" : "accrual",
         },
       };
     },
@@ -1034,7 +1074,7 @@ export function SettingsPage() {
         return [taxLabel, settings.business.baseCurrency].filter(Boolean).join(" · ");
       }
       case "brand":
-        return `${settings.brand.template} · ${settings.brand.accentColor}`;
+        return `${documentTemplateLabel(settings.brand.template)} · ${settings.brand.accentColor}`;
       case "emails":
         if (!settings.emails.configured) return "Email not configured";
         return settings.emails.provider === "smtp"
@@ -1069,9 +1109,12 @@ export function SettingsPage() {
           ? "Client credit applied automatically"
           : "Client credit not applied";
       case "accounting":
-        return settings.accounting.financialLockDate
-          ? `Books locked through ${formatDate(settings.accounting.financialLockDate)}`
-          : "Books not locked";
+        return [
+          settings.accounting.accountingMethod === "cash" ? "Cash method" : "Accrual method",
+          settings.accounting.financialLockDate
+            ? `Books locked through ${formatDate(settings.accounting.financialLockDate)}`
+            : "Books not locked",
+        ].join(" · ");
       default:
         return "";
     }
@@ -1436,11 +1479,10 @@ export function SettingsDetailPage() {
 
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
 
-  const logoInputRef = useRef<HTMLInputElement | null>(null);
-  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState<"logo" | "banner" | null>(null);
 
-  // Leaving a section with changes that aren't saved asks first (#539). The logo saves on its own.
-  const { logoId: _logoId, logoUrl: _logoUrl, ...unsavedForm } = form;
+  // Leaving a section with changes that aren't saved asks first (#539). The logo and banner save on their own.
+  const { logoId: _logoId, logoUrl: _logoUrl, bannerUrl: _bannerUrl, ...unsavedForm } = form;
   const unsaved = useUnsavedChanges(unsavedForm);
   useEffect(() => {
     if (!allSettings) return;
@@ -1567,6 +1609,8 @@ export function SettingsDetailPage() {
     if (payload.smtpPort) payload.smtpPort = Number(payload.smtpPort);
     try {
       await save.mutateAsync(payload);
+      if (payload.defaultProjectServiceIds !== undefined)
+        void qc.invalidateQueries({ queryKey: ["resources", "services"] });
       await afterSaved();
       return true;
     } catch (e) {
@@ -1601,6 +1645,8 @@ export function SettingsDetailPage() {
     }
     // Saving can add expenses for fees already paid: lists and reports are read again.
     if (feeExpensesOn) void qc.invalidateQueries();
+    // The lock date decides which settings a month is reported with.
+    else if (section === "accounting") void invalidateFinancialViews(qc);
     setFeeExpensesToggle(null);
     toast(`${meta?.title ?? "Settings"} saved`, "success");
   };
@@ -1697,24 +1743,55 @@ export function SettingsDetailPage() {
 
   /* ---- Logo Upload Handler ---- */
   // The logo is stored on the business settings right away (not with the Brand form's Save button).
-  const saveBusinessLogo = async (logoFileSourceId: string) => {
-    await sendJson("/api/settings/business", "PUT", { logoFileSourceId });
+  const saveBusinessImage = async (
+    body: { logoFileSourceId: string } | { bannerFileSourceId: string },
+  ) => {
+    await sendJson("/api/settings/business", "PUT", body);
     await qc.invalidateQueries({ queryKey: ["business-profile"] });
     await qc.invalidateQueries({ queryKey: ["settings"] });
   };
   const handleRemoveLogo = async () => {
     if (!window.confirm("Remove your logo from all documents?")) return;
     try {
-      await saveBusinessLogo("");
+      await saveBusinessImage({ logoFileSourceId: "" });
       setForm((f) => ({ ...f, logoId: "", logoUrl: "" }));
       toast("Logo removed", "success");
     } catch (e) {
       toast(`Couldn't remove logo: ${errMsg(e)}`, "error");
     }
   };
+  const handleRemoveBanner = async () => {
+    if (!window.confirm("Remove the banner picture from all documents?")) return;
+    try {
+      await saveBusinessImage({ bannerFileSourceId: "" });
+      setForm((f) => ({ ...f, bannerUrl: "" }));
+      toast("Banner removed", "success");
+    } catch (e) {
+      toast(`Couldn't remove banner: ${errMsg(e)}`, "error");
+    }
+  };
 
-  const handleLogoFileChange = async (file: File | null) => {
-    if (!file) return;
+  const uploadBusinessImage = async (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("entityType", "business");
+    const res = await fetch("/api/files/upload", {
+      method: "POST",
+      body: fd,
+      credentials: "same-origin",
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => null)) as { error?: string } | null;
+      throw new Error(err?.error || `Upload failed (${res.status})`);
+    }
+    // The response's data is the files row: use its sourceId (data.id is the numeric row id).
+    const uploaded = (await res.json()) as { data?: { sourceId?: string } };
+    const id = uploaded.data?.sourceId;
+    if (!id) throw new Error("Upload response had no file id");
+    return { id, url: fileContentUrl(id) };
+  };
+
+  const handleLogoFileChange = async (file: File) => {
     if (!LOGO_TYPES.includes(file.type)) {
       toast("Logo must be a PNG, JPEG, GIF or WebP image", "error");
       return;
@@ -1723,37 +1800,29 @@ export function SettingsDetailPage() {
       toast("Logo must be smaller than 2 MB", "error");
       return;
     }
-    setUploadingLogo(true);
+    setUploadingImage("logo");
     try {
-      const fd = new FormData();
-      fd.append("file", file);
-      fd.append("entityType", "business");
-      const res = await fetch("/api/files/upload", {
-        method: "POST",
-        body: fd,
-        credentials: "same-origin",
-      });
-      if (!res.ok) {
-        const err = (await res.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(err?.error || `Upload failed (${res.status})`);
-      }
-      // The response's data is the files row: use its sourceId (data.id is the numeric row id).
-      const uploaded = (await res.json()) as { data?: { sourceId?: string } };
-      const id = uploaded.data?.sourceId;
-      if (!id) throw new Error("Upload response had no file id");
-      await saveBusinessLogo(id);
-      setForm((f) => ({
-        ...f,
-        logoId: id,
-        logoUrl: tabUrl(`/api/files/${encodeURIComponent(id)}/content`),
-        showLogo: true,
-      }));
+      const { id, url } = await uploadBusinessImage(file);
+      await saveBusinessImage({ logoFileSourceId: id });
+      setForm((f) => ({ ...f, logoId: id, logoUrl: url, showLogo: true }));
       toast(`Logo updated`, "success");
     } catch (e) {
       toast(`Couldn't upload logo: ${errMsg(e)}`, "error");
     } finally {
-      setUploadingLogo(false);
-      if (logoInputRef.current) logoInputRef.current.value = "";
+      setUploadingImage(null);
+    }
+  };
+  const handleBannerFileChange = async (file: File) => {
+    setUploadingImage("banner");
+    try {
+      const { id, url } = await uploadBusinessImage(await bannerJpeg(file));
+      await saveBusinessImage({ bannerFileSourceId: id });
+      setForm((f) => ({ ...f, bannerUrl: url }));
+      toast("Banner updated", "success");
+    } catch (e) {
+      toast(`Couldn't upload banner: ${errMsg(e)}`, "error");
+    } finally {
+      setUploadingImage(null);
     }
   };
 
@@ -1937,6 +2006,7 @@ export function SettingsDetailPage() {
                 </Field>
               </div>
             </div>
+            <DeleteBusiness />
           </div>
         );
 
@@ -2155,10 +2225,11 @@ export function SettingsDetailPage() {
       case "brand": {
         const rawAccent = str("accentColor");
         const accentColor = isValidHex(rawAccent) ? rawAccent : DEFAULT_ACCENT;
-        const template = str("template") || "Modern";
+        const template = documentTemplateFrom(form.template) ?? DEFAULT_DOCUMENT_BRAND.template;
         const fontChoice = documentFontFrom(form.font) ?? "sans";
         const showLogo = form.showLogo !== false;
         const logoUrl = str("logoUrl");
+        const bannerUrl = str("bannerUrl");
 
         const biz = allSettings?.business;
         const firstTax = taxes[0];
@@ -2166,79 +2237,16 @@ export function SettingsDetailPage() {
         return (
           <div className="settings-brand-layout">
             <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-              <div
-                style={{
-                  background: "var(--surface-subtle)",
-                  border: "1px solid var(--border)",
-                  borderRadius: 8,
-                  padding: 16,
-                }}
+              <BrandImageBox
+                title="Company Logo"
+                name="Logo"
+                url={logoUrl}
+                hint="No logo yet. Upload a PNG, JPEG, GIF or WebP (max 2 MB)."
+                accept={LOGO_TYPES.join(",")}
+                uploading={uploadingImage === "logo"}
+                onFile={(file) => void handleLogoFileChange(file)}
+                onRemove={() => void handleRemoveLogo()}
               >
-                <div
-                  style={{ fontSize: 13, fontWeight: 700, color: "var(--text)", marginBottom: 10 }}
-                >
-                  Company Logo
-                </div>
-                <div
-                  style={{
-                    background: "var(--surface)",
-                    border: "1px dashed var(--border-strong)",
-                    borderRadius: 8,
-                    padding: 16,
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    gap: 12,
-                  }}
-                >
-                  {logoUrl ? (
-                    <img
-                      src={logoUrl}
-                      alt="Company logo"
-                      style={{ maxHeight: 72, maxWidth: 180, objectFit: "contain" }}
-                    />
-                  ) : (
-                    <div
-                      style={{
-                        fontSize: 12.5,
-                        color: "var(--text-faint)",
-                        padding: "16px 0",
-                        textAlign: "center",
-                      }}
-                    >
-                      No logo yet. Upload a PNG, JPEG, GIF or WebP (max 2 MB).
-                    </div>
-                  )}
-                  <input
-                    ref={logoInputRef}
-                    type="file"
-                    accept={LOGO_TYPES.join(",")}
-                    style={{ display: "none" }}
-                    onChange={(e) => handleLogoFileChange(e.target.files?.[0] ?? null)}
-                  />
-                  <div
-                    style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}
-                  >
-                    <button
-                      type="button"
-                      className="btn sm"
-                      disabled={uploadingLogo}
-                      onClick={() => logoInputRef.current?.click()}
-                    >
-                      <Upload size={13} />{" "}
-                      {uploadingLogo ? "Uploading…" : logoUrl ? "Replace Logo" : "Upload Logo"}
-                    </button>
-                    {logoUrl ? (
-                      <button
-                        type="button"
-                        className="btn sm"
-                        onClick={() => void handleRemoveLogo()}
-                      >
-                        Remove logo
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
                 <div
                   style={{
                     marginTop: 12,
@@ -2256,7 +2264,7 @@ export function SettingsDetailPage() {
                     ariaLabel="Show Logo on Documents"
                   />
                 </div>
-              </div>
+              </BrandImageBox>
 
               <div>
                 <div
@@ -2265,14 +2273,14 @@ export function SettingsDetailPage() {
                   Template Style
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
-                  {(["Modern", "Classic", "Simple"] as const).map((tpl) => {
-                    const active = template === tpl;
+                  {DOCUMENT_TEMPLATE_OPTIONS.map((tpl) => {
+                    const active = template === tpl.value;
                     return (
                       <button
-                        key={tpl}
+                        key={tpl.value}
                         type="button"
                         aria-pressed={active}
-                        onClick={() => set("template")(tpl)}
+                        onClick={() => set("template")(tpl.value)}
                         style={{
                           padding: "10px 8px",
                           borderRadius: 6,
@@ -2288,26 +2296,26 @@ export function SettingsDetailPage() {
                           gap: 6,
                         }}
                       >
-                        <div
-                          style={{
-                            width: "100%",
-                            height: 28,
-                            borderRadius: 3,
-                            background: "var(--surface-muted)",
-                            borderTop:
-                              tpl === "Modern"
-                                ? `5px solid ${accentColor}`
-                                : tpl === "Classic"
-                                  ? `2px solid ${accentColor}`
-                                  : "1px solid var(--border-strong)",
-                          }}
-                        />
-                        {tpl}
+                        <TemplateThumbnail template={tpl.value} accentColor={accentColor} />
+                        {tpl.label}
                       </button>
                     );
                   })}
                 </div>
               </div>
+
+              {template === "band" ? (
+                <BrandImageBox
+                  title="Banner Picture"
+                  name="Banner"
+                  url={bannerUrl}
+                  hint="Optional. A wide picture under the color band; its middle is used. Modern shows your business name in the band instead of your logo."
+                  accept="image/*"
+                  uploading={uploadingImage === "banner"}
+                  onFile={(file) => void handleBannerFileChange(file)}
+                  onRemove={() => void handleRemoveBanner()}
+                />
+              ) : null}
 
               <div>
                 <div
@@ -2419,7 +2427,7 @@ export function SettingsDetailPage() {
                   justifyContent: "space-between",
                 }}
               >
-                <span>Preview with sample data ({template})</span>
+                <span>Preview with sample data ({documentTemplateLabel(template)})</span>
                 <span style={{ fontFamily: "monospace" }}>{accentColor}</span>
               </div>
 
@@ -2432,14 +2440,14 @@ export function SettingsDetailPage() {
                     dueDate: addDaysISO(today, 30),
                     currencyCode: biz?.baseCurrency || undefined,
                     accentColor,
-                    templateStyle:
-                      (template.toLowerCase() as "modern" | "classic" | "simple") || "modern",
+                    templateStyle: template,
                     fontFamily: fontChoice,
                     styleOverride: true,
                     company: {
                       ...companyFromProfile(business),
                       name: biz?.name || "Your Business Name",
                       logoUrl: showLogo ? logoUrl : "",
+                      bannerUrl,
                     },
                     client: {
                       organization: "Example Client Inc.",
@@ -3279,6 +3287,26 @@ export function SettingsDetailPage() {
         return (
           <div>
             {sectionHeading(
+              "Accounting Method",
+              "Reports that differ by method (Profit and Loss, Sales Tax Summary, Tax Payments, Revenue by Client) and the dashboard use this one. You can still switch a report for one viewing in its settings.",
+            )}
+            <div className="form-grid" style={{ marginBottom: 24 }}>
+              <Field label="Accounting method">
+                <select
+                  className="select"
+                  style={{ width: "100%" }}
+                  value={str("accountingMethod") === "cash" ? "cash" : "accrual"}
+                  onChange={(e) => set("accountingMethod")(e.target.value)}
+                >
+                  {ACCOUNTING_METHOD_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+            {sectionHeading(
               "Lock Your Books",
               "Invoices, payments, expenses (mileage too), bills, credits, other income, tax payments and journal entries dated on or before the lock date can't be added, edited or deleted. Clear the date to unlock.",
             )}
@@ -3301,6 +3329,9 @@ export function SettingsDetailPage() {
                 Unlock (clear the date)
               </button>
             ) : null}
+            <div style={{ marginTop: 20 }}>
+              <LockedMonthsNotice />
+            </div>
           </div>
         );
 

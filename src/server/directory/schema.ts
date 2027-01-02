@@ -10,6 +10,7 @@
  * the columns still match. `auth_api_tokens` gains `business_id`: a personal access token works in one
  * business only.
  */
+import { PASSKEY_TABLE_SQL } from "../auth/passkey-table";
 import type { SqlLike } from "../services/auth-store";
 
 export type DirectoryMigration = { id: number; name: string; sql: string[] };
@@ -465,6 +466,22 @@ export const DIRECTORY_MIGRATIONS: DirectoryMigration[] = [
         PRIMARY KEY (email, business_id)
       )`,
       `CREATE INDEX IF NOT EXISTS invitee_ids_user_idx ON invitee_ids (user_id)`,
+    ],
+  },
+  {
+    id: 12,
+    name: "passkeys",
+    // Better Auth's passkey plugin (#1495): a member's WebAuthn credentials, for signing in.
+    sql: PASSKEY_TABLE_SQL,
+  },
+  {
+    id: 13,
+    name: "deleted businesses",
+    // `status` is 'active' or 'deleted'; a deleted business keeps its rows and can be restored.
+    // `restored_at`: when that was asked for. It's 'deleted' until its object is open.
+    sql: [
+      `ALTER TABLE businesses ADD COLUMN deleted_at TEXT`,
+      `ALTER TABLE businesses ADD COLUMN restored_at TEXT`,
     ],
   },
 ];

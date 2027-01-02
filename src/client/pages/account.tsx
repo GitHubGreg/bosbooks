@@ -1,16 +1,20 @@
 /**
- * My Account (#290): what belongs to you, whichever business you're in: your name, email, password
- * and two-factor sign-in, your API tokens and connected apps, and your businesses (leave one, or
+ * My Account (#290): what belongs to you, whichever business you're in: your name, email, password,
+ * passkeys and two-factor sign-in, your API tokens and connected apps, and your businesses (leave one, or
  * answer an invitation). Everything else under Settings belongs to the business.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { ConfirmAuthModal } from "../components/confirm-auth-modal";
+import { PasskeySettings } from "../components/passkey-settings";
 import { ProfileSection } from "./settings";
 import { apiGet, apiSend, errorMessage } from "../lib/api";
 import { takeOidcError } from "../lib/oidc-error";
 import { useBusinessActions, useMyBusinesses } from "../lib/businesses";
+import type { DeletedBusiness } from "../lib/businesses";
+import { Modal } from "../components/form-bits";
+import { formatDate } from "../lib/format";
 
 export function AccountPage() {
   const qc = useQueryClient();
@@ -21,6 +25,7 @@ export function AccountPage() {
   const [unlinking, setUnlinking] = useState(false);
   const [linking, setLinking] = useState(false);
   const [linkConfirmOpen, setLinkConfirmOpen] = useState(false);
+  const [restoring, setRestoring] = useState<DeletedBusiness | null>(null);
   const oidcLink = useQuery({
     queryKey: ["oidc-link"],
     queryFn: () =>
@@ -79,6 +84,7 @@ export function AccountPage() {
         </div>
       ) : null}
       <ProfileSection hasPassword={oidcLink.data?.hasPassword ?? true} />
+      <PasskeySettings hasPassword={oidcLink.data?.hasPassword ?? true} />
       {oidcLink.data && (oidcLink.data.enabled || oidcLink.data.link) ? (
         <section className="card" style={{ padding: 20, display: "grid", gap: 10 }}>
           <h2 style={{ margin: 0, fontSize: 16 }}>Single Sign-On</h2>
@@ -248,6 +254,66 @@ export function AccountPage() {
           </div>
         ))}
       </section>
+      {businesses.data?.deleted.length ? (
+        <section className="card" style={{ padding: 20, display: "grid", gap: 10 }}>
+          <h2 style={{ margin: 0, fontSize: 16 }}>Deleted businesses</h2>
+          <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
+            Nobody can open them and they do nothing. Their records are kept until you restore them.
+          </p>
+          {businesses.data.deleted.map((b) => (
+            <div
+              key={b.businessId}
+              style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 600 }}>{b.name || "Untitled business"}</div>
+                <div className="muted" style={{ fontSize: 12.5 }}>
+                  Deleted {formatDate(b.deletedAt)}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn sm"
+                style={{ marginLeft: "auto" }}
+                onClick={() => setRestoring(b)}
+              >
+                Restore
+              </button>
+            </div>
+          ))}
+        </section>
+      ) : null}
+      {restoring ? (
+        <Modal
+          title={`Restore ${restoring.name || "Untitled business"}`}
+          onClose={() => setRestoring(null)}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setRestoring(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={run(async () => {
+                  const business = restoring;
+                  setRestoring(null);
+                  await actions.restore(business);
+                  setVerified(`${business.name || "The business"} is restored.`);
+                })}
+              >
+                Restore business
+              </button>
+            </>
+          }
+        >
+          <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.5 }}>
+            It comes back as it was, for everyone who belongs to it. Recurring invoices, reminders
+            and automatic charges continue from today. Nothing is billed for the time it was
+            deleted.
+          </p>
+        </Modal>
+      ) : null}
     </div>
   );
 }

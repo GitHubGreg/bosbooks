@@ -31,7 +31,7 @@ import {
   sortTimeEntryList,
 } from "../../shared/time-entry-list";
 import type { TimeEntryListRow } from "../../shared/time-entry-list";
-import { inJsonArray } from "../../db/sql-lists";
+import { inJsonArray, mayBeInAnyCase } from "../../db/sql-lists";
 import {
   filterPaymentList,
   isCheckoutLinkPayment,
@@ -40,6 +40,7 @@ import {
   sortPaymentList,
 } from "../../shared/payment-list";
 import type { PaymentListRow } from "../../shared/payment-list";
+import { isCreditApplicationPayment } from "../../shared/credits";
 import { filterInvoiceList, invoiceListTotals, sortInvoiceList } from "../../shared/invoice-list";
 import type { InvoiceListRow } from "../../shared/invoice-list";
 import { AGING_RANGES, receivableBalance } from "../../shared/receivables";
@@ -333,6 +334,7 @@ export const invoicesPage = defineOp({
           sourceId: invoices.sourceId,
           clientSourceId: invoices.clientSourceId,
           invoiceNumber: invoices.invoiceNumber,
+          createDate: invoices.createDate,
           currencyCode: invoices.currencyCode,
           visibilityState: invoices.visibilityState,
           outstanding: invoices.outstanding,
@@ -342,11 +344,12 @@ export const invoicesPage = defineOp({
         .where(
           and(
             input.anyStatus ? undefined : activeInvoiceSql,
-            inJsonArray(sql`lower(trim(coalesce(${invoices.invoiceNumber}, '')))`, numbers),
+            mayBeInAnyCase(invoices.invoiceNumber, numbers),
           ),
         )
         .orderBy(desc(invoices.createDate), desc(invoices.id))
-        .all();
+        .all()
+        .filter((r) => numbers.includes((r.invoiceNumber ?? "").trim().toLowerCase()));
       const visible = filterVisible(ctx, "invoices", rows);
       return { data: { rows: visible, total: visible.length } };
     }
@@ -545,6 +548,8 @@ function paymentListRows(ctx: OpContext): PaymentListRow[] {
       invoiceSourceId: payments.invoiceSourceId,
       clientSourceId: payments.clientSourceId,
       type: payments.type,
+      fromCredit: payments.fromCredit,
+      creditNoteSourceId: payments.creditNoteSourceId,
       gateway: payments.gateway,
       note: payments.note,
       orderId: payments.orderId,
@@ -590,6 +595,7 @@ function paymentListRows(ctx: OpContext): PaymentListRow[] {
       note: paymentNote(shown),
       gatewayName: paymentGatewayInfo(shown).gatewayName ?? "",
       checkout: isCheckoutLinkPayment(shown),
+      fromCredit: isCreditApplicationPayment(p),
     };
   });
 }
@@ -1016,7 +1022,7 @@ function onlineTransactions(ctx: OpContext): OnlineTx[] {
       `SELECT o.source_id, o.payment_source_id, o.invoice_source_id, o.client_source_id, o.gateway,
          o.charge_id, o.transaction_date, o.status, o.amount, o.fee_amount, o.net_amount,
          o.currency_code, ${raw("$.card_type")} AS card_type, ${raw("$.brand")} AS brand,
-         ${raw("$.refunded_amount")} AS refunded_amount,
+         ${raw("$.refunded_amount")} AS refunded_amount, ${raw("$.decline_reason")} AS decline_reason,
          (SELECT i.invoice_number FROM invoices i WHERE i.source_id = o.invoice_source_id) AS invoice_number
        FROM online_payment_orders o
        ORDER BY o.transaction_date DESC, o.id DESC`,
@@ -1042,6 +1048,7 @@ function onlineTransactions(ctx: OpContext): OnlineTx[] {
             card_type: o.card_type,
             brand: o.brand,
             refunded_amount: o.refunded_amount,
+            decline_reason: o.decline_reason,
           },
         },
         {

@@ -331,7 +331,7 @@ export function RecurringTemplateSettings({
               >
                 <option value="Active">Active</option>
                 <option value="Paused">Paused</option>
-                {/^(active|paused)$/i.test(value.status) ? null : (
+                {value.status === "Active" || value.status === "Paused" ? null : (
                   <option value={value.status}>{value.status}</option>
                 )}
               </select>
@@ -345,6 +345,8 @@ export function RecurringTemplateSettings({
           <div className="muted" style={{ fontSize: 12 }}>
             Each invoice is created early on its issue date (business time zone). Use ::month::,
             ::quarter:: and ::year:: in lines, notes, terms and the PO number to name the period.
+            For last month with its own year, use ::month-1 year::, or ::month-1 year+1:: for a year
+            later.
           </div>
         </>
       ) : null}

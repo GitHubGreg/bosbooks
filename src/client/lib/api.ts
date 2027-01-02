@@ -112,6 +112,8 @@ export type ClientRow = {
   language?: string | null;
   visibilityState: number | null;
   updatedAt: string | null;
+  /** Copied onto the client's new invoices, estimates and recurring templates (#1556). */
+  poNumber?: string | null;
   /** The client's own late-payment reminders and late fee, when set (src/shared/late-payments). */
   lateRemindersJson?: unknown;
   lateFeeJson?: unknown;
@@ -181,6 +183,7 @@ export type PaymentRow = {
   currencyCode: string | null;
   amount: string | null;
   date: string | null;
+  note?: string | null;
   /** Stripe, PayPal…: the payment was taken online (only refunds give it back). */
   gateway?: string | null;
   fromCredit?: boolean | number | null;

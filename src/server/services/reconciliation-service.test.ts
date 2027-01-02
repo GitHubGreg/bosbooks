@@ -265,6 +265,100 @@ describe("matching bank transactions", () => {
     expect(findMatchCandidates(db, "tx-in-2").candidates.map((c) => c.sourceId)).toEqual(["pay-1"]);
   });
 
+  it("lists each candidate payment's payment method (#1519)", () => {
+    addTx("tx-dep", "2026-03-05", "-150.00");
+    addPayment("pay-cheque", "2026-03-04", "150.00");
+    addPayment("pay-none", "2026-03-03", "150.00");
+    db.update(schema.payments)
+      .set({ type: "Check" })
+      .where(eq(schema.payments.sourceId, "pay-cheque"))
+      .run();
+    db.insert(schema.otherIncomes)
+      .values({
+        sourceId: "oi-1",
+        amount: "150.00",
+        currencyCode: "USD",
+        date: "2026-03-02",
+        paymentType: "PayPal",
+        visibilityState: 0,
+        rawJson: {},
+      })
+      .run();
+
+    const { candidates } = findMatchCandidates(db, "tx-dep");
+    const byId = new Map(candidates.map((c) => [c.sourceId, c]));
+    expect(byId.get("pay-cheque")?.method).toBe("Check");
+    expect(byId.get("oi-1")?.method).toBe("PayPal");
+    // No stored method: the field is left out.
+    expect(byId.get("pay-none")).not.toHaveProperty("method");
+
+    // Match several lists it too, and its search finds records by method.
+    const several = findMatchCandidates(db, "tx-dep", { several: true, search: "paypal" });
+    expect(several.candidates.map((c) => [c.sourceId, c.method])).toEqual([["oi-1", "PayPal"]]);
+  });
+
+  it("lists candidates oldest first across record types, with a stable order for equal dates (#1553)", () => {
+    addTx("tx-dep", "2026-03-10", "-150.00");
+    addPayment("pay-b", "2026-03-12", "150.00");
+    addPayment("pay-a", "2026-03-12", "150.00");
+    addPayment("pay-old", "2026-02-20", "40.00");
+    addExpense("exp-1", "2026-03-09", "25.00");
+    addExpense("exp-2", "2026-03-15", "150.00");
+    db.insert(schema.otherIncomes)
+      .values({
+        sourceId: "oi-1",
+        amount: "150.00",
+        currencyCode: "USD",
+        date: "2026-03-01",
+        visibilityState: 0,
+        rawJson: {},
+      })
+      .run();
+    addTx("tx-other-late", "2026-03-20", "-10.00");
+    addTx("tx-other-early", "2026-03-02", "-20.00");
+
+    const dates = (list: Array<{ date: string }>) => list.map((c) => c.date.slice(0, 10));
+    const ascending = (list: Array<{ date: string }>) =>
+      expect(dates(list)).toEqual([...dates(list)].sort());
+
+    // Match several records: payments, expenses and other income in one date order.
+    const several = findMatchCandidates(db, "tx-dep", { several: true });
+    ascending(several.candidates);
+    expect(several.candidates.map((c) => c.sourceId)).toEqual([
+      "pay-old",
+      "oi-1",
+      "exp-1",
+      "pay-a",
+      "pay-b",
+      "exp-2",
+    ]);
+    // The other unmatched bank transactions too.
+    expect(several.bankTransactions?.map((t) => t.sourceId)).toEqual([
+      "tx-other-early",
+      "tx-other-late",
+    ]);
+    // The same order every time.
+    expect(findMatchCandidates(db, "tx-dep", { several: true }).candidates).toEqual(
+      several.candidates,
+    );
+
+    // One match: the records of the same amount, oldest first.
+    expect(findMatchCandidates(db, "tx-dep").candidates.map((c) => c.sourceId)).toEqual([
+      "oi-1",
+      "pay-a",
+      "pay-b",
+    ]);
+
+    // A withdrawal lists its candidates the same way.
+    addTx("tx-out", "2026-03-10", "150.00");
+    addExpense("exp-0", "2026-03-05", "150.00");
+    expect(findMatchCandidates(db, "tx-out").candidates.map((c) => c.sourceId)).toEqual([
+      "exp-0",
+      "exp-2",
+    ]);
+    ascending(findMatchCandidates(db, "tx-out", { several: true }).candidates);
+  });
+
   it("marking an imported charge as a transfer deletes the expense the import created for it", () => {
     addTx("tx-out", "2026-03-05", "80.00");
     addExpense("local-bank-1", "2026-03-05", "80.00", "tx-out");
@@ -677,7 +771,11 @@ describe("reconciling a statement period", () => {
     expectError(() => updateReconciliation(db, id, { endingBalance: "1" }), 409);
     expectError(() => deleteReconciliation(db, id), 409);
     expectError(() => unmatchBankTransaction(db, "tx-2"), 409, /completed bank reconciliation/);
-    expectError(() => matchBankTransaction(db, "tx-3", { type: "owner_equity" }), 409);
+    expectError(
+      () => matchBankTransaction(db, "tx-3", { type: "expense", sourceId: "exp-1" }),
+      409,
+      /completed bank reconciliation/,
+    );
     expectError(() => assertBankTransactionUnlocked(db, "tx-1"), 409);
     expect(isRecordReconciled(db, "payments", "pay-1")).toBe(true);
     expectError(() => deleteTypedResource(db, "expenses", "exp-1"), 409);

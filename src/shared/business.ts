@@ -33,6 +33,8 @@ export type BusinessProfile = {
   /** Tax / VAT / GST registration number shown on documents. Empty when none. */
   taxNumber: string;
   logoUrl: string;
+  /** The picture under the band of documents in the Modern template, or "". */
+  bannerUrl: string;
   /** Month (1-12) the fiscal year starts in (from Settings → fiscal year end). Read-only here. */
   fiscalYearStartMonth: number;
   /** Day of that month the fiscal year starts on: 1 unless the year end isn't a month end. */
@@ -52,7 +54,19 @@ export type BusinessProfile = {
   expenseAmountsIncludeTax: boolean;
   /** Settings → Invoices → Payment terms: days from issue to due for new invoices (#735). */
   paymentTermsDays: number;
+  /**
+   * Settings → Accounting → Accounting method (#1554): what reports use unless one is switched
+   * for one viewing. Accrual by default, as in FreshBooks.
+   */
+  accountingMethod: AccountingMethod;
 };
+
+export type AccountingMethod = "accrual" | "cash";
+
+/** A stored or requested accounting method: "cash", else accrual. */
+export function normalizeAccountingMethod(value: unknown): AccountingMethod {
+  return value === "cash" ? "cash" : "accrual";
+}
 
 export const EMPTY_BUSINESS_PROFILE: BusinessProfile = {
   name: "",
@@ -70,6 +84,7 @@ export const EMPTY_BUSINESS_PROFILE: BusinessProfile = {
   timezone: "UTC",
   taxNumber: "",
   logoUrl: "",
+  bannerUrl: "",
   fiscalYearStartMonth: 1,
   fiscalYearStartDay: 1,
   documentBrand: DEFAULT_DOCUMENT_BRAND,
@@ -78,6 +93,7 @@ export const EMPTY_BUSINESS_PROFILE: BusinessProfile = {
   defaultProjectServiceIds: [],
   expenseAmountsIncludeTax: true,
   paymentTermsDays: 30,
+  accountingMethod: "accrual",
 };
 
 /** Today's date (YYYY-MM-DD) in the given IANA timezone. Use instead of new Date().toISOString().slice(0,10). */

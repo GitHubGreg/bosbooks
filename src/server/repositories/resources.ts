@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { tookMoney } from "../payments/order-status";
 import {
   actionSavesMoney,
   canonicalMoneyKind,
@@ -8,7 +9,7 @@ import {
   saveReceipt,
 } from "../request-receipts";
 import { assertDemoTemplateRoom } from "../demo/limits";
-import { documentStyleForUpdate } from "../../shared/document-style";
+import { documentStyleForUpdate, documentTemplateFrom } from "../../shared/document-style";
 import { invalidDateMessage, isRealIsoDate, isRealIsoDay } from "../../shared/iso-date";
 import { recordVersion } from "../../shared/record-version";
 import { lineTimeEntryIds } from "../../shared/line-time-entries";
@@ -105,12 +106,14 @@ import {
   timeEntries,
   users,
 } from "../../db/schema";
+import { ACTIVE_TIMER_WHERE_SQL } from "../../db/idle-read-indexes";
 import { sendEmail } from "../services/email-service";
 import {
   businessDate,
   expenseAmountsIncludeTax,
   getBusinessProfile,
   readSettings,
+  writeSettingsSection,
 } from "../settings-store";
 import { normalizeDocumentLanguage } from "../../shared/document-i18n";
 import {
@@ -197,6 +200,7 @@ import {
 import type { PaymentSchedule } from "../../shared/payment-schedule";
 import {
   creditRefunds,
+  creditSentStatus,
   isCreditApplicationPayment,
   isCreditFundingPayment,
   isMoneyOnAccountCreditType,
@@ -303,6 +307,7 @@ import { accountUsage, archiveBlocker, deleteBlocker, typeLocked } from "./chart
 import {
   accountRoleSummary,
   checkedAccountMapping,
+  lineIncomeAccount,
   isActiveTax,
   loadCategoriesAt,
   loadChart,
@@ -580,6 +585,23 @@ function serviceExtras(rawJson: unknown): {
   };
 }
 
+/** Settings → Time Tracking → Default services for new projects: the service ids. */
+function newProjectServiceIds(db: DatabaseClient): string[] {
+  const tt = (readSettings(db) as Record<string, unknown>)["time-tracking"];
+  return isRecord(tt) && Array.isArray(tt.defaultProjectServiceIds)
+    ? tt.defaultProjectServiceIds.map(String)
+    : [];
+}
+
+/** FreshBooks: a service's "Automatically add this service to all new projects", kept in that list. */
+function setAddToProjects(db: DatabaseClient, sourceId: string, on: unknown): void {
+  const ids = newProjectServiceIds(db);
+  if (on === undefined || Boolean(on) === ids.includes(sourceId)) return;
+  writeSettingsSection(db, "time-tracking", {
+    defaultProjectServiceIds: on ? [...ids, sourceId] : ids.filter((id) => id !== sourceId),
+  });
+}
+
 function withSafeRaw<T extends { rawJson?: unknown }>(row: T): T {
   return { ...row, rawJson: stripCredentialKeys(row.rawJson ?? {}) };
 }
@@ -613,13 +635,13 @@ function chartFlags(raw: unknown): { archived: boolean; description: string | nu
 }
 
 /**
- * The account an expense category or tax is mapped to, from a request body: undefined when the
+ * The account an expense category, tax, item or service is mapped to, from a request body: undefined when the
  * body doesn't set it, null to clear it (use the default), else an account of the given type.
  */
 function mappedAccountFromBody(
   db: DatabaseClient,
   body: Record<string, unknown>,
-  type: "expense" | "liability",
+  type: "expense" | "liability" | "income",
 ): string | null | undefined {
   const value = body.accountSourceId !== undefined ? body.accountSourceId : body.account_source_id;
   if (value === undefined) return undefined;
@@ -660,6 +682,41 @@ function sentValue(...values: unknown[]) {
 function sentId(body: Record<string, unknown>, key: string, alias: string) {
   const value = sentValue(body[key], body[alias]);
   return value === undefined ? undefined : str(value);
+}
+
+/**
+ * A new invoice's, estimate's or recurring template's PO number (#1556): the one the request sends
+ * (an empty one stays empty), else its project's, else its client's. The project is the one sent,
+ * or the one project its lines bill.
+ */
+function newDocumentPoNumber(
+  db: DatabaseClient,
+  body: Record<string, unknown>,
+  clientSourceId: string | null,
+  projectSourceId: string | null,
+  lines: ReadonlyArray<{ projectSourceId?: string | null }> = [],
+): string | null {
+  const sent = sentId(body, "poNumber", "po_number");
+  if (sent !== undefined) return sent;
+  const lineProjects = new Set(lines.map((l) => l.projectSourceId).filter(Boolean));
+  const project =
+    projectSourceId ?? (lineProjects.size === 1 ? String([...lineProjects][0]) : null);
+  const fromProject = project
+    ? db
+        .select({ poNumber: projects.poNumber })
+        .from(projects)
+        .where(eq(projects.sourceId, project))
+        .get()?.poNumber
+    : null;
+  if (fromProject?.trim()) return fromProject.trim();
+  const fromClient = clientSourceId
+    ? db
+        .select({ poNumber: clients.poNumber })
+        .from(clients)
+        .where(eq(clients.sourceId, clientSourceId))
+        .get()?.poNumber
+    : null;
+  return fromClient?.trim() || null;
 }
 
 function num(value: unknown): number {
@@ -786,6 +843,8 @@ function lineCopied(
 ): Record<string, unknown> {
   const raw = isRecord(l.rawJson) ? l.rawJson : {};
   const itemSourceId = str(l.itemSourceId ?? l.itemid ?? raw.itemid);
+  // An estimate's line keeps the account it was given in rawJson.
+  const accountSourceId = l.accountSourceId ?? raw.accountSourceId;
   const projectSourceId = opts.keepProject
     ? str(l.projectSourceId ?? l.project_id ?? raw.project_id ?? raw.projectSourceId)
     : null;
@@ -800,6 +859,7 @@ function lineCopied(
     taxRate2: l.taxRate2 ?? raw.taxRate2 ?? raw.taxPercent2 ?? raw.tax_rate_2 ?? raw.taxAmount2,
     compoundedTax: l.compoundedTax ?? raw.compoundedTax ?? raw.compounded_tax,
     ...(itemSourceId ? { itemSourceId } : {}),
+    ...(accountSourceId !== undefined ? { accountSourceId } : {}),
     ...(projectSourceId ? { projectSourceId, project_id: projectSourceId } : {}),
   };
 }
@@ -1065,10 +1125,9 @@ function clientAddressBook(
  * the client's email nor a contact's (#1499). Templates moved to another client before v0.8.51 can
  * still hold the previous client's addresses; the editor and the list point them out.
  */
-function withRecipientsNotOnClient<T extends { clientSourceId: string | null; rawJson: unknown }>(
-  db: DatabaseClient,
-  rows: T[],
-): Array<T & { recipientsNotOnClient: string[] }> {
+export function withRecipientsNotOnClient<
+  T extends { clientSourceId: string | null; rawJson: unknown },
+>(db: DatabaseClient, rows: T[]): Array<T & { recipientsNotOnClient: string[] }> {
   const email = (r: T) => (isRecord(r.rawJson) ? r.rawJson.email : undefined);
   const book = clientAddressBook(
     db,
@@ -3395,12 +3454,14 @@ function listResourcesUnpaged(
       const rows = db.select().from(services).orderBy(asc(services.name), asc(services.id)).all();
       const rates = db.select().from(serviceRates).all();
       const rateBySvc = new Map(rates.map((rt) => [rt.serviceSourceId, rt]));
+      const addedToProjects = new Set(newProjectServiceIds(db));
       return applyCommonFilters(
         rows.map((r) => {
           const rt = rateBySvc.get(r.sourceId);
           return {
             ...r,
             ...serviceExtras(r.rawJson),
+            addToProjects: addedToProjects.has(r.sourceId),
             title: r.name,
             rate: rt?.amount ?? "0.00",
             amount: rt?.amount ?? "0.00",
@@ -4181,6 +4242,7 @@ export function getResource(
       return {
         ...svc,
         ...serviceExtras(svc.rawJson),
+        addToProjects: newProjectServiceIds(db).includes(sourceId),
         title: svc.name,
         rate: rateRow?.amount ?? "0.00",
         amount: rateRow?.amount ?? "0.00",
@@ -4787,7 +4849,6 @@ function businessDateFormat(db: DatabaseClient): { date_format?: string } {
 }
 
 const DOCUMENT_FONTS = ["sans", "serif", "classic", "mono"];
-const DOCUMENT_TEMPLATES = ["modern", "classic", "simple"];
 
 /**
  * A document's style as chosen in the editor ("Customize Invoice Style"): only the keys the body sets,
@@ -4811,8 +4872,8 @@ export function documentStyleFields(body: Record<string, unknown>): {
   if (accent && /^#[0-9a-f]{6}$/i.test(accent)) out.accentColor = accent;
   const font = str(body.fontFamily ?? body.font_family);
   if (font && DOCUMENT_FONTS.includes(font)) out.fontFamily = font;
-  const template = str(body.templateStyle ?? body.template_style);
-  if (template && DOCUMENT_TEMPLATES.includes(template)) out.templateStyle = template;
+  const template = documentTemplateFrom(body.templateStyle ?? body.template_style);
+  if (template) out.templateStyle = template;
   return out;
 }
 
@@ -5403,6 +5464,8 @@ type NormalizedLineItem = {
   projectSourceId: string | null;
   expenseSourceId: string | null;
   itemSourceId: string | null;
+  /** The income account the line says it posts to; undefined when it doesn't say (see setLineAccounts). */
+  accountSourceId: string | null | undefined;
   taskSourceId: string | null;
   /** A late fee line (see isLateFeeLine): not discounted, and left out of a percentage deposit. */
   lateFee: boolean;
@@ -5430,6 +5493,56 @@ function keepLineMarks(next: unknown[], previous: unknown): unknown[] {
     if (isLateFeeLine(was)) return { ...l, lateFee: true };
     return isImportAdjustmentLine(was) ? { ...l, importAdjustment: true } : l;
   });
+}
+
+/**
+ * Sets the income account of an invoice's lines. A line that says so gets that account
+ * (lineIncomeAccount). One that doesn't keeps what it had when it is still the line it was, else
+ * takes its item's account, or its time's service's. So changing an item's account only counts for
+ * lines added after that, as in FreshBooks.
+ */
+function setLineAccounts(db: DatabaseClient, lines: NormalizedLineItem[], previous?: unknown) {
+  const old = (Array.isArray(previous) ? previous : []).filter(isRecord);
+  for (const l of lines) {
+    // A rebilled expense has its own Billed Expenses line, and a late fee is Sales.
+    if (l.expenseSourceId || l.lateFee || l.importAdjustment) l.accountSourceId = null;
+    else if (l.accountSourceId !== undefined) {
+      try {
+        l.accountSourceId = lineIncomeAccount(db, l.accountSourceId);
+      } catch (err) {
+        throw httpError(400, (err as Error).message);
+      }
+    } else {
+      const was = old[l.position - 1];
+      l.accountSourceId =
+        was && (was.name ?? null) === l.name && str(was.itemSourceId) === l.itemSourceId
+          ? str(was.accountSourceId)
+          : l.itemSourceId
+            ? (db
+                .select({ id: items.accountSourceId })
+                .from(items)
+                .where(eq(items.sourceId, l.itemSourceId))
+                .get()?.id ?? null)
+            : timeIncomeAccount(db, l.modernTimeEntries);
+    }
+  }
+}
+
+/** The income account of the services this time was logged to, or null when they don't share one. */
+function timeIncomeAccount(db: DatabaseClient, timeEntryIds: string[]): string | null {
+  let found: string | null | undefined;
+  for (const id of timeEntryIds) {
+    const account =
+      db
+        .select({ id: services.accountSourceId })
+        .from(timeEntries)
+        .innerJoin(services, eq(services.sourceId, timeEntries.serviceSourceId))
+        .where(eq(timeEntries.sourceId, id))
+        .get()?.id ?? null;
+    if (found !== undefined && found !== account) return null;
+    found = account;
+  }
+  return found ?? null;
 }
 
 /** Body keys that set a document's percentage discount. */
@@ -5591,6 +5704,7 @@ function computeDocumentLinesAndTotals(
           l.expenseSourceId ?? (l.expenseid && Number(l.expenseid) > 0 ? l.expenseid : null),
         ),
         itemSourceId: str(l.itemSourceId ?? l.itemid),
+        accountSourceId: sentId(l, "accountSourceId", "account_source_id"),
         taskSourceId: str(
           l.taskSourceId ?? (l.taskno && Number(l.taskno) > 0 ? l.taskno : l.taskid),
         ),
@@ -5623,6 +5737,7 @@ function computeDocumentLinesAndTotals(
       projectSourceId: null,
       expenseSourceId: null,
       itemSourceId: null,
+      accountSourceId: undefined,
       taskSourceId: null,
       lateFee: false,
       importAdjustment: false,
@@ -6347,8 +6462,16 @@ function availableOverpayment(
   return available;
 }
 
-/** Recomputes every active credit note of `clientSourceId` in one matching pass. */
-function recomputeClientCreditBalances(db: DatabaseClient, clientSourceId: string) {
+/**
+ * Recomputes every active credit note of `clientSourceId` in one matching pass. `givenBack`: after an
+ * import, what deleted uses give back per currency. When FreshBooks' credits together count more uses
+ * than there are payments for, no more than that comes off what each says is used.
+ */
+export function recomputeClientCreditBalances(
+  db: DatabaseClient,
+  clientSourceId: string,
+  givenBack?: Map<string, number>,
+) {
   const baseCurrency = loadReportBusinessInfo(db).baseCurrency;
   const clientCredits = db
     .select()
@@ -6362,10 +6485,12 @@ function recomputeClientCreditBalances(db: DatabaseClient, clientSourceId: strin
     .all();
   if (clientCredits.length === 0) return;
   const byNote = clientCreditPaymentsByNote(db, clientSourceId, undefined, clientCredits);
-  for (const cn of clientCredits) {
+  const ids = clientCredits.map((cn) => cn.sourceId);
+  const imported = givenBack ? loadImportedCreditPaid(db, ids) : new Map<string, number>();
+  const unexplained = new Map<string, number>();
+  const balances = clientCredits.map((cn) => {
     const creditPays = byNote.get(cn.sourceId) ?? [];
     const currency = cn.currencyCode || baseCurrency;
-    const totalCredit = round2(num(cn.amount), currency);
     const appliedAmount = round2(
       fromMinor(
         creditPays.reduce((s, p) => s + p.amountMinor, 0),
@@ -6378,6 +6503,22 @@ function recomputeClientCreditBalances(db: DatabaseClient, clientSourceId: strin
       3,
     );
     const usedAmount = round2(appliedAmount + refundedAmount, currency);
+    if (imported.has(cn.sourceId)) {
+      const before = unexplained.get(currency) ?? -(givenBack?.get(currency) ?? 0);
+      unexplained.set(currency, before + num(cn.paidAmount) - usedAmount);
+    }
+    return { cn, currency, appliedAmount, refundedAmount, usedAmount };
+  });
+  for (const { cn, currency, appliedAmount, refundedAmount, ...matched } of balances) {
+    const totalCredit = round2(num(cn.amount), currency);
+    const recorded = num(cn.paidAmount);
+    let { usedAmount } = matched;
+    if (givenBack && imported.has(cn.sourceId) && unexplained.get(currency)! > 0.0005) {
+      const back = givenBack.get(currency) ?? 0;
+      usedAmount = Math.max(usedAmount, round2(recorded - back, currency));
+      givenBack.set(currency, back - Math.max(0, recorded - usedAmount));
+    }
+    if (givenBack && usedAmount === recorded) continue;
     const remainingAmount = round2(Math.max(0, totalCredit - usedAmount), currency);
     const raw = isRecord(cn.rawJson) ? { ...cn.rawJson } : {};
     raw.amount = moneyObj(totalCredit, currency);
@@ -7251,6 +7392,41 @@ function changedSince(
 }
 
 /**
+ * Refuses (400) lines that bill work tracked for another client: their time, or their flat-rate
+ * project. Work already on the invoice stays, and restoring one brings back what was on it.
+ */
+function assertOwnClientsWork(
+  db: DatabaseClient,
+  invoiceSourceId: string,
+  clientSourceId: string | null,
+  lines: NormalizedLineItem[],
+  projectsBefore?: Set<string>,
+): void {
+  if (!clientSourceId) return;
+  const project = (id: string | null) =>
+    id ? db.select().from(projects).where(eq(projects.sourceId, id)).get() : undefined;
+  for (const id of new Set(lines.flatMap((l) => l.modernTimeEntries))) {
+    const te = db.select().from(timeEntries).where(eq(timeEntries.sourceId, id)).get();
+    if (!te || te.invoiceSourceId === invoiceSourceId) continue;
+    const client = te.clientSourceId ?? project(te.projectSourceId)?.clientSourceId;
+    if (client && client !== clientSourceId)
+      throw httpError(
+        400,
+        "This invoice has time tracked for another client on it. Remove that line, or choose the client the time is for.",
+      );
+  }
+  for (const id of new Set(lines.map((l) => l.projectSourceId))) {
+    if (!id || projectsBefore?.has(id)) continue;
+    const p = project(id);
+    if (p?.clientSourceId && p.clientSourceId !== clientSourceId && isFlatRateProject(p))
+      throw httpError(
+        400,
+        `The flat-rate project ${p.title || id} belongs to another client. Remove its line, or choose the project's client.`,
+      );
+  }
+}
+
+/**
  * Marks time entries billed on an invoice. Refuses (409) an entry that is already billed, on
  * another invoice or marked billed by hand, so time is never invoiced twice.
  */
@@ -7283,6 +7459,24 @@ function linkTimeEntriesToInvoice(
     if (te.projectSourceId) touched.add(te.projectSourceId);
   }
   return touched;
+}
+
+/** Records that a credit was sent. One the client has viewed stays Viewed. False when it's gone. */
+function markCreditSent(db: DatabaseClient, sourceId: string): boolean {
+  const credit = db.select().from(creditNotes).where(eq(creditNotes.sourceId, sourceId)).get();
+  if (!credit) return false;
+  if (creditSentStatus(credit)) return true;
+  const raw = isRecord(credit.rawJson) ? credit.rawJson : {};
+  db.update(creditNotes)
+    .set({
+      status: "sent",
+      displayStatus: "sent",
+      v3Status: "sent",
+      rawJson: { ...raw, status: "sent", display_status: "sent" },
+    })
+    .where(eq(creditNotes.sourceId, sourceId))
+    .run();
+  return true;
 }
 
 type ProjectLine = Pick<NormalizedLineItem, "projectSourceId" | "expenseSourceId" | "lineSubtotal">;
@@ -8554,13 +8748,14 @@ function assertInvoiceLinksMovable(
     db
       .select({ gateway: onlinePaymentOrders.gateway })
       .from(onlinePaymentOrders)
-      .where(eq(onlinePaymentOrders.invoiceSourceId, invoiceSourceId))
+      // A declined attempt took no money: the invoice can still move (#1545).
+      .where(and(eq(onlinePaymentOrders.invoiceSourceId, invoiceSourceId), tookMoney))
       .get() ??
     (activePaymentIds.length
       ? db
           .select({ gateway: onlinePaymentOrders.gateway })
           .from(onlinePaymentOrders)
-          .where(inArray(onlinePaymentOrders.paymentSourceId, activePaymentIds))
+          .where(and(inArray(onlinePaymentOrders.paymentSourceId, activePaymentIds), tookMoney))
           .get()
       : undefined);
   if (order) {
@@ -9623,6 +9818,7 @@ function createTypedResourceImpl(
         language,
         vat_name: str(body.vatName ?? body.vat_name),
         vat_number: str(body.vatNumber ?? body.vat_number) ?? "",
+        po_number: str(body.poNumber ?? body.po_number) ?? "",
         note: str(body.note ?? body.notes),
         allow_late_fees: Boolean(body.allowLateFees ?? body.allow_late_fees ?? false),
         allow_late_notifications: Boolean(
@@ -9667,6 +9863,7 @@ function createTypedResourceImpl(
           fax: str(rawJson.fax),
           vatName: str(body.vatName ?? body.vat_name),
           vatNumber: str(body.vatNumber ?? body.vat_number),
+          poNumber: str(body.poNumber ?? body.po_number),
           note: str(body.note ?? body.notes),
           language,
           allowLateFees: Boolean(body.allowLateFees ?? body.allow_late_fees ?? false),
@@ -9753,6 +9950,7 @@ function createTypedResourceImpl(
         currency,
         body.taxRoundedOnce === true,
       );
+      setLineAccounts(db, math.lines);
       if (!options.rebillFlatProjects) assertFlatProjectsBilledOnce(db, math.lines, currency);
       const reqStatus = String(
         body.status ?? body.v3Status ?? body.displayStatus ?? "draft",
@@ -9791,6 +9989,7 @@ function createTypedResourceImpl(
         expenseid: l.expenseSourceId ? Number(l.expenseSourceId) || 0 : 0,
         // The catalog item the line sells (stock moves with it: src/server/repositories/inventory.ts).
         ...(l.itemSourceId ? { itemid: l.itemSourceId } : {}),
+        accountSourceId: l.accountSourceId ?? null,
         ...(l.lateFee ? { late_fee: true } : {}),
         ...(l.importAdjustment ? { [IMPORT_ADJUSTMENT_KEY]: true } : {}),
         ...(l.flatRate ? { flat_rate: l.flatRate } : {}),
@@ -9815,6 +10014,7 @@ function createTypedResourceImpl(
         str(body.description) ?? math.lines[0]?.description ?? math.lines[0]?.name ?? "";
       const projectSourceId = str(body.projectSourceId ?? body.project_id ?? body.projectid);
       assertInvoiceProject(db, projectSourceId, clientSourceId);
+      const poNumber = newDocumentPoNumber(db, body, clientSourceId, projectSourceId, math.lines);
 
       // A payment schedule takes the place of a deposit (its first installment is the deposit).
       const schedule = paymentScheduleFromBody(
@@ -9863,7 +10063,7 @@ function createTypedResourceImpl(
         outstanding: moneyObj(math.totalAmount, currency),
         discount_value: String(math.discountRate),
         discount_total: moneyObj(math.discountAmount > 0 ? -math.discountAmount : 0, currency),
-        po_number: str(body.poNumber ?? body.po_number),
+        po_number: poNumber,
         description,
         notes: str(body.notes) ?? "",
         terms: str(body.terms) ?? "",
@@ -9912,7 +10112,7 @@ function createTypedResourceImpl(
           description: str(description),
           notes: str(body.notes),
           terms: str(body.terms),
-          poNumber: str(body.poNumber ?? body.po_number),
+          poNumber,
           discountValue: String(math.discountRate),
           discountTotal: fmt2(math.discountAmount > 0 ? -math.discountAmount : 0, currency),
           currencyCode: currency,
@@ -9973,6 +10173,7 @@ function createTypedResourceImpl(
             expenseSourceId: l.expenseSourceId,
             itemSourceId: l.itemSourceId,
             taskSourceId: l.taskSourceId,
+            accountSourceId: l.accountSourceId,
             updatedAt: nowFb,
             rawJson: rawLines[i],
           })
@@ -9981,6 +10182,7 @@ function createTypedResourceImpl(
         if (l.expenseSourceId) markExpenseInvoiced(db, l.expenseSourceId, sourceId);
       }
 
+      assertOwnClientsWork(db, sourceId, clientSourceId, math.lines);
       // Time listed on the lines is billed on this invoice (refused if it's already billed).
       linkTimeEntriesToInvoice(
         db,
@@ -10025,6 +10227,13 @@ function createTypedResourceImpl(
       );
       const uiStatus = str(body.uiStatus ?? body.ui_status ?? body.status) ?? "draft";
       const displayStatus = uiStatus === "draft" ? "draft" : "sent";
+      const poNumber = newDocumentPoNumber(
+        db,
+        body,
+        clientSourceId,
+        str(body.projectSourceId ?? body.project_id),
+        math.lines,
+      );
       const statusInt =
         uiStatus === "invoiced"
           ? 6
@@ -10053,6 +10262,8 @@ function createTypedResourceImpl(
         taxAmount2: String(l.taxRate2),
         compounded_tax: l.compoundedTax,
         taskid: l.taskSourceId ? Number(l.taskSourceId) || null : null,
+        // For the invoice made from it (lineCopied).
+        ...(l.accountSourceId !== undefined ? { accountSourceId: l.accountSourceId } : {}),
       }));
 
       const style = documentStyleFields(body);
@@ -10120,7 +10331,7 @@ function createTypedResourceImpl(
         amount: moneyObj(math.totalAmount, currency),
         discount_total: moneyObj(math.discountAmount > 0 ? -math.discountAmount : 0, currency),
         discount_value: String(math.discountRate),
-        po_number: str(body.poNumber ?? body.po_number),
+        po_number: poNumber,
         description,
         notes: str(body.notes) ?? "",
         terms: str(body.terms) ?? "",
@@ -10156,7 +10367,7 @@ function createTypedResourceImpl(
           description: str(description),
           notes: str(body.notes),
           terms: str(body.terms),
-          poNumber: str(body.poNumber ?? body.po_number),
+          poNumber,
           discountValue: String(math.discountRate),
           discountTotal: fmt2(math.discountAmount > 0 ? -math.discountAmount : 0, currency),
           accepted: uiStatus === "accepted",
@@ -10637,6 +10848,7 @@ function createTypedResourceImpl(
       if (tax1 !== "0" && tax2 !== "0" && tax1 === tax2)
         throw httpError(400, "Second default tax must be different from the first");
       const inventory = itemStockFromBody(body) ?? null;
+      const accountSourceId = mappedAccountFromBody(db, body, "income") ?? null;
       const rawJson = {
         id: numId,
         itemid: numId,
@@ -10668,6 +10880,7 @@ function createTypedResourceImpl(
           updatedAt: nowFb,
           visibilityState: 0,
           rawJson,
+          accountSourceId,
         })
         .run();
       return getResource(db, "items", sourceId);
@@ -10750,6 +10963,7 @@ function createTypedResourceImpl(
         description: str(body.description) ?? "",
         due_date: str(body.dueDate ?? body.due_date),
         client_id: clientSourceId ? Number(clientSourceId) || clientSourceId : null,
+        po_number: str(body.poNumber ?? body.po_number),
         internal,
         budget,
         fixed_price: fixedPriceAmount,
@@ -10780,6 +10994,7 @@ function createTypedResourceImpl(
           budget: budget !== null ? String(budget) : null,
           dueDate: str(body.dueDate ?? body.due_date),
           internal,
+          poNumber: str(body.poNumber ?? body.po_number),
           projectManagerId: str(body.projectManagerId ?? body.project_manager_id),
           // Internal projects have no client to invite.
           clientAccess: !internal && Boolean(body.clientAccess ?? false),
@@ -10830,6 +11045,7 @@ function createTypedResourceImpl(
           billable,
           visibilityState: 0,
           rawJson,
+          accountSourceId: mappedAccountFromBody(db, body, "income") ?? null,
         })
         .run();
       db.insert(serviceRates)
@@ -10842,6 +11058,7 @@ function createTypedResourceImpl(
           },
         })
         .run();
+      setAddToProjects(db, sourceId, body.addToProjects);
       return getResource(db, "services", sourceId);
     }
 
@@ -11541,7 +11758,7 @@ function createTypedResourceImpl(
           description: str(body.description),
           notes: str(body.notes),
           terms: str(body.terms),
-          poNumber: str(body.poNumber),
+          poNumber: newDocumentPoNumber(db, body, clientSourceId, null, math.lines),
           discountValue: String(math.discountRate),
           discountTotal: fmt2(math.discountAmount, currency),
           amount: fmt2(math.totalAmount, currency),
@@ -11783,6 +12000,7 @@ const CLIENT_EXTRA_FIELDS = [
   ["sCountry", "s_country"],
   ["vatName", "vat_name"],
   ["vatNumber", "vat_number"],
+  ["poNumber", "po_number"],
   ["homePhone", "home_phone"],
   ["fax", "fax"],
 ] as const;
@@ -11950,6 +12168,19 @@ function updateTypedResourceImpl(
     normalizeVisibilityFields(rawBody);
   let body = linesJsonAlias(resource, unwrapBody(normalizedBody, resource));
   if (requestedVis === 2) assertDocumentNotDeleted(db, resource, sourceId, "archive");
+  // A bulk account change must leave missing imported fields (especially billable) untouched.
+  if (
+    (resource === "items" || resource === "services") &&
+    Object.keys(body).length === 1 &&
+    (body.accountSourceId !== undefined || body.account_source_id !== undefined)
+  ) {
+    const table = resource === "items" ? items : services;
+    db.update(table)
+      .set({ accountSourceId: mappedAccountFromBody(db, body, "income") })
+      .where(eq(table.sourceId, sourceId))
+      .run();
+    return getResource(db, resource, sourceId);
+  }
   const nowFb = fbTimestamp();
   const nowIso = new Date().toISOString();
   const prevRaw = isRecord(existing.rawJson) ? existing.rawJson : {};
@@ -12018,7 +12249,7 @@ function updateTypedResourceImpl(
       if (!organization && !firstName && !lastName && !email) {
         throw httpError(400, "A client needs a name, a company name or an email address.");
       }
-      // Shipping address, tax ID, home phone and fax: kept unless the body sets them.
+      // Shipping address, tax ID, PO number, home phone and fax: kept unless the body sets them.
       const extra = Object.fromEntries(
         CLIENT_EXTRA_FIELDS.map(([column, rawKey]) => {
           const given = body[column] ?? body[rawKey];
@@ -12529,6 +12760,7 @@ function updateTypedResourceImpl(
               l.expenseSourceId = String(old.expenseSourceId);
           });
         }
+        setLineAccounts(db, math.lines, existing.lines);
         const projectsBefore = projectsOnInvoice(db, sourceId);
         const rawLines = math.lines.map((l) => ({
           lineid: l.position,
@@ -12550,6 +12782,7 @@ function updateTypedResourceImpl(
           expenseid: l.expenseSourceId ? Number(l.expenseSourceId) || 0 : 0,
           // The catalog item the line sells (stock moves with it: src/server/repositories/inventory.ts).
           ...(l.itemSourceId ? { itemid: l.itemSourceId } : {}),
+          accountSourceId: l.accountSourceId ?? null,
           ...(l.lateFee ? { late_fee: true } : {}),
           ...(l.importAdjustment ? { [IMPORT_ADJUSTMENT_KEY]: true } : {}),
           ...(l.flatRate ? { flat_rate: l.flatRate } : {}),
@@ -12594,6 +12827,7 @@ function updateTypedResourceImpl(
               expenseSourceId: l.expenseSourceId,
               itemSourceId: l.itemSourceId,
               taskSourceId: l.taskSourceId,
+              accountSourceId: l.accountSourceId,
               updatedAt: nowFb,
               rawJson: rawLines[i],
             })
@@ -12604,6 +12838,7 @@ function updateTypedResourceImpl(
         // again, newly listed time is billed here (refused when it is billed elsewhere).
         // A deleted invoice bills nothing until it's restored, which links them itself.
         const billed = Number(existing.visibilityState ?? 0) === 1 ? [] : math.lines;
+        assertOwnClientsWork(db, sourceId, clientSourceId, billed, projectsBefore);
         const listed = new Set(billed.flatMap((l) => l.modernTimeEntries));
         const dropped = db
           .select({ id: timeEntries.sourceId })
@@ -12923,6 +13158,7 @@ function updateTypedResourceImpl(
           taxName2: l.taxName2,
           taxAmount2: String(l.taxRate2),
           compounded_tax: l.compoundedTax,
+          ...(l.accountSourceId !== undefined ? { accountSourceId: l.accountSourceId } : {}),
         }));
         nextRaw.lines = rawLines;
 
@@ -13662,6 +13898,7 @@ function updateTypedResourceImpl(
       const inventory =
         stockIn !== undefined ? stockIn : ((existing.inventory as string | null) ?? null);
       const threshold = itemThresholdFromBody(body);
+      const accountSourceId = mappedAccountFromBody(db, body, "income");
       const nextRaw = {
         ...prevRaw,
         name,
@@ -13691,6 +13928,7 @@ function updateTypedResourceImpl(
           visibilityState,
           updatedAt: nowFb,
           rawJson: nextRaw,
+          ...(accountSourceId !== undefined ? { accountSourceId } : {}),
         })
         .where(eq(items.sourceId, sourceId))
         .run();
@@ -13816,6 +14054,8 @@ function updateTypedResourceImpl(
             : (existing.rateAmount as string | null);
       const dueSent = sentId(body, "dueDate", "due_date");
       const dueDate = dueSent !== undefined ? dueSent : (existing.dueDate as string | null);
+      const poSent = sentId(body, "poNumber", "po_number");
+      const poNumber = poSent !== undefined ? poSent : (existing.poNumber as string | null);
       const manager = sentId(body, "projectManagerId", "project_manager_id");
       const projectManagerId =
         manager === undefined ? (existing.projectManagerId as string | null) : manager;
@@ -13844,6 +14084,7 @@ function updateTypedResourceImpl(
         rate: rateAmount,
         budget,
         due_date: dueDate,
+        po_number: poNumber,
         ...(projectManagerId !== existing.projectManagerId
           ? { project_manager_id: projectManagerId, project_manager_name: null }
           : {}),
@@ -13905,6 +14146,7 @@ function updateTypedResourceImpl(
           rateAmount,
           budget: budget !== null ? String(budget) : null,
           dueDate,
+          poNumber,
           complete,
           active,
           projectManagerId,
@@ -13951,6 +14193,11 @@ function updateTypedResourceImpl(
     }
 
     case "services": {
+      // Project defaults live in settings. Leave the service's imported fields untouched.
+      if (body.addToProjects !== undefined && Object.keys(body).length === 1) {
+        setAddToProjects(db, sourceId, body.addToProjects);
+        return getResource(db, resource, sourceId);
+      }
       const name =
         (body.name ?? body.title) !== undefined
           ? str(body.name ?? body.title)
@@ -13980,8 +14227,15 @@ function updateTypedResourceImpl(
       const nextTax2 = str(nextRaw.tax2);
       if (nextTax1 && nextTax2 && nextTax1 === nextTax2)
         throw httpError(400, "Second default tax must be different from the first");
+      const accountSourceId = mappedAccountFromBody(db, body, "income");
       db.update(services)
-        .set({ name, billable, visibilityState, rawJson: nextRaw })
+        .set({
+          name,
+          billable,
+          visibilityState,
+          rawJson: nextRaw,
+          ...(accountSourceId !== undefined ? { accountSourceId } : {}),
+        })
         .where(eq(services.sourceId, sourceId))
         .run();
       const existingRate = db
@@ -14016,6 +14270,7 @@ function updateTypedResourceImpl(
           })
           .run();
       }
+      setAddToProjects(db, sourceId, body.addToProjects);
       return getResource(db, "services", sourceId);
     }
 
@@ -15500,8 +15755,8 @@ function rematchRestoredRecord(db: DatabaseClient, matchType: string, sourceId: 
     let changed = false;
     try {
       const others = ids.filter((id) => id !== first);
-      if (records.length > 1 || others.length)
-        matchBankTransactionToSeveral(db, first, records, others);
+      if (records.length > 1 || others.length || was.remainder)
+        matchBankTransactionToSeveral(db, first, records, others, was.remainder ?? null);
       else matchBankTransaction(db, first, records[0]!);
     } catch (error) {
       const { status } = error as { status?: number };
@@ -16768,6 +17023,7 @@ const ACTION_TABLES: Record<string, ResourceName> = {
   stop_timer: "timeEntries",
   mark_billed: "timeEntries",
   mark_unbilled: "timeEntries",
+  apply_to_retainer: "timeEntries",
   resolve_duplicate: "expenses",
   link_bill: "billPayments",
   keep_supplier_credit: "billPayments",
@@ -17109,7 +17365,7 @@ async function executeAsyncResourceAction(
             .run();
           return { ok: true, data: getResource(db, "estimates", sourceId), email: sentRecord };
         }
-      }
+      } else if (resource === "creditNotes") markCreditSent(db, sourceId);
 
       return { ok: true, data: getResource(db, resource, sourceId), email: sentRecord };
     }
@@ -17498,6 +17754,10 @@ function executeSyncResourceAction(
 
   switch (action) {
     case "mark_sent": {
+      if (resource === "creditNotes") {
+        if (!markCreditSent(db, sourceId)) return { ok: false, error: "Credit not found" };
+        return { ok: true, data: getResource(db, "creditNotes", sourceId) };
+      }
       if (resource === "invoices") {
         const inv = db.select().from(invoices).where(eq(invoices.sourceId, sourceId)).get();
         if (!inv) return { ok: false, error: "Invoice not found" };
@@ -18333,7 +18593,7 @@ function executeSyncResourceAction(
         te = db
           .select()
           .from(timeEntries)
-          .where(and(eq(timeEntries.activeTimer, true), eq(timeEntries.isLogged, false)))
+          .where(sql.raw(ACTIVE_TIMER_WHERE_SQL))
           .all()
           .find((t) => !mine || !t.identitySourceId || t.identitySourceId === mine);
       }
@@ -18514,6 +18774,47 @@ function executeSyncResourceAction(
       }
       for (const pid of touched) recomputeProjectTotals(db, pid);
       return { ok: true, data: getResource(db, "timeEntries", sourceId) };
+    }
+
+    case "apply_to_retainer": {
+      // FreshBooks: Bulk Actions → Apply to Retainer. Asked for by name, so it also takes time logged
+      // before the retainer was created, which saving the entry leaves alone (#275).
+      const ids = Array.isArray(body.timeEntryIds ?? body.sourceIds)
+        ? ((body.timeEntryIds ?? body.sourceIds) as unknown[]).map(String)
+        : [sourceId];
+      const entry = (id: string) =>
+        db.select().from(timeEntries).where(eq(timeEntries.sourceId, id)).get();
+      const setRaw = (id: string, rawJson: Record<string, unknown>) =>
+        db.update(timeEntries).set({ rawJson }).where(eq(timeEntries.sourceId, id)).run();
+      const touched = new Set<string>();
+      let applied = 0;
+      let already = 0;
+      const selected = new Set(ids);
+      for (const id of selected) {
+        const te = entry(id);
+        if (!te) continue;
+        if (isRetainerTime(te)) {
+          already++;
+          continue;
+        }
+        const raw = isRecord(te.rawJson) ? te.rawJson : {};
+        if (raw.apply_to_retainer === false) setRaw(id, { ...raw, apply_to_retainer: true });
+        syncTimeEntryRetainer(db, id);
+        if (isRetainerTime(entry(id)!)) {
+          applied++;
+          if (te.projectSourceId) touched.add(te.projectSourceId);
+        } else if (raw.apply_to_retainer === false) setRaw(id, raw);
+      }
+      if (applied === 0)
+        return {
+          ok: false,
+          error:
+            already > 0 && already === selected.size
+              ? "The selected time is already applied to a retainer."
+              : "The selected time can't go on a retainer. It must be billable, unbilled, and for a client or project with a retainer active on that date.",
+        };
+      for (const pid of touched) recomputeProjectTotals(db, pid);
+      return { ok: true, applied, already, data: getResource(db, "timeEntries", sourceId) };
     }
 
     case "generate_invoice": {

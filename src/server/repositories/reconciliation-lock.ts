@@ -1,10 +1,15 @@
 /**
  * Locks that completed bank reconciliations put on the books (src/server/services/reconciliation-service.ts).
  *
- * A bank transaction ticked off in a completed reconciliation is locked: it can't be edited,
- * deleted, matched or unmatched. The record it is matched to (expense, payment, other income or
- * bill payment) is locked too: its amount and date can't change and it can't be deleted. Undoing
- * the reconciliation lifts the lock.
+ * A bank transaction ticked off in a completed reconciliation is locked: its amount, date, currency
+ * and account can't change, it can't be deleted, and it can't be matched to or unmatched from a
+ * record. The record it is matched to (expense, payment, other income or bill payment) is locked
+ * too: its amount and date can't change and it can't be deleted. Undoing the reconciliation lifts
+ * the lock.
+ *
+ * A line accounted for without a record of its own (a category, a split across categories, a
+ * transfer, owner's equity or a loan) can still be reclassified (#1523,
+ * src/server/banking/reclassify.ts): the cleared amount stays, only where it goes in the books moves.
  */
 import { and, eq, not, sql } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
@@ -22,7 +27,12 @@ import {
   pairedBankMatch,
   validBankMatch,
 } from "./lock-date";
-import { transactionsMatchedTo } from "./bank-match-records";
+import {
+  MULTIPLE_MATCH,
+  releaseRemainderCounterpart,
+  remainderCounterpart,
+  transactionsMatchedTo,
+} from "./bank-match-records";
 
 export const RECONCILED_LOCK_MESSAGE =
   "This transaction is part of a completed bank reconciliation. Undo that reconciliation first.";
@@ -165,13 +175,22 @@ export function bankMatchGroup(db: DatabaseClient, txSourceId: string): string[]
   return ids.length > 1 ? ids : [];
 }
 
-/** Refuses to change or delete a bank transaction in a completed reconciliation. */
-export function assertBankTransactionUnlocked(db: DatabaseClient, txSourceId: string) {
-  if (
+/** True when the line, or a line sharing its record, is in a completed reconciliation. */
+export function isBankTransactionLocked(db: DatabaseClient, txSourceId: string): boolean {
+  return (
     isBankTransactionReconciled(db, txSourceId) ||
     bankMatchGroup(db, txSourceId).some((id) => isBankTransactionReconciled(db, id))
-  )
-    throw lockError(RECONCILED_LOCK_MESSAGE);
+  );
+}
+
+/** The 409 a locked bank transaction answers with. */
+export function reconciledLockError(): Error {
+  return lockError(RECONCILED_LOCK_MESSAGE);
+}
+
+/** Refuses to change or delete a bank transaction in a completed reconciliation. */
+export function assertBankTransactionUnlocked(db: DatabaseClient, txSourceId: string) {
+  if (isBankTransactionLocked(db, txSourceId)) throw lockError(RECONCILED_LOCK_MESSAGE);
 }
 
 /**
@@ -191,6 +210,8 @@ function releaseRecordMatch(db: DatabaseClient, txIds: string[]) {
     assertTransactionUnlocked(db, "bankTransactions", txId);
   }
   for (const txId of txIds) {
+    // A remainder transfer's other side goes back to unmatched with the deposit (#1563).
+    releaseRemainderCounterpart(db, txId);
     db.delete(bankTransactionMatches)
       .where(eq(bankTransactionMatches.bankTransactionSourceId, txId))
       .run();
@@ -226,15 +247,41 @@ export function transferCounterpart(db: DatabaseClient, txSourceId: string) {
   );
 }
 
-/** Call inside the transaction that removes or replaces the original match. */
-export function removeBankMatch(db: DatabaseClient, txSourceId: string) {
+/**
+ * Call inside the transaction that removes or replaces the original match. When `reclassifying`
+ * (another category, transfer or mark, #1523), a transfer's other side in a completed reconciliation
+ * keeps its transfer, as a one-way link kept for a closed period (validBankMatch), so that statement
+ * stays as it was counted. Otherwise a reconciled other side refuses the change.
+ */
+export function removeBankMatch(
+  db: DatabaseClient,
+  txSourceId: string,
+  opts: { reclassifying?: boolean } = {},
+) {
   const group = bankMatchGroup(db, txSourceId);
   if (group.length) {
     releaseRecordMatch(db, group);
     return null;
   }
-  const other = transferCounterpart(db, txSourceId);
-  if (other) {
+  const paired = transferCounterpart(db, txSourceId) ?? remainderCounterpart(db, txSourceId);
+  const other =
+    paired && opts.reclassifying && isBankTransactionReconciled(db, paired) ? null : paired;
+  const otherType = other
+    ? db
+        .select({ type: bankTransactionMatches.matchType })
+        .from(bankTransactionMatches)
+        .where(eq(bankTransactionMatches.bankTransactionSourceId, other))
+        .get()?.type
+    : null;
+  if (other && otherType === MULTIPLE_MATCH) {
+    // The other side is a deposit matched to several records with this transfer as what's left
+    // (#1563): it keeps its records and its transfer, no longer linked to this line.
+    assertBankTransactionUnlocked(db, other);
+    db.update(bankTransactionMatches)
+      .set({ remainderSourceId: null })
+      .where(eq(bankTransactionMatches.bankTransactionSourceId, other))
+      .run();
+  } else if (other) {
     assertBankTransactionUnlocked(db, other);
     assertTransactionUnlocked(db, "bankTransactions", other);
     db.delete(bankTransactionMatches)
@@ -248,7 +295,7 @@ export function removeBankMatch(db: DatabaseClient, txSourceId: string) {
   db.delete(bankTransactionMatches)
     .where(eq(bankTransactionMatches.bankTransactionSourceId, txSourceId))
     .run();
-  return other;
+  return otherType === MULTIPLE_MATCH ? null : other;
 }
 
 /**

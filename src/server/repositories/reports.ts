@@ -146,6 +146,7 @@ import {
   toThousandths,
 } from "../../shared/money";
 import { stripeConvertedFeeNote } from "../../shared/gateway-amounts";
+import { isNoMoneyOrderStatus } from "../../shared/online-payment-list";
 import { documentLineBasesMinor, spreadDiscountMinor } from "../../shared/document-math";
 import { comparisonPeriod, mergeComparisonRows, parseCompareMode } from "./report-compare";
 import {
@@ -1024,6 +1025,8 @@ type EnrichedInvoiceLine = {
   sourceId: string;
   itemSourceId: string | null;
   expenseSourceId: string | null;
+  /** The income account the line posts to; null is Sales. */
+  accountSourceId: string | null;
   name: string;
   description: string;
   quantity: number;
@@ -1122,6 +1125,7 @@ function loadEnrichedInvoicesAndLinesUncached(
       sourceId: invoiceLines.sourceId,
       itemSourceId: invoiceLines.itemSourceId,
       expenseSourceId: invoiceLines.expenseSourceId,
+      accountSourceId: invoiceLines.accountSourceId,
       rawExpenseId: sql<unknown>`case when json_valid(${invoiceLines.rawJson}) then coalesce(json_extract(${invoiceLines.rawJson}, '$.expenseSourceId'), json_extract(${invoiceLines.rawJson}, '$.expense_id'), json_extract(${invoiceLines.rawJson}, '$.expenseid')) end`,
       name: invoiceLines.name,
       description: invoiceLines.description,
@@ -1167,6 +1171,7 @@ function loadEnrichedInvoicesAndLinesUncached(
       sourceId: l.sourceId ?? String(l.id),
       itemSourceId: l.itemSourceId ?? null,
       expenseSourceId: normalizeExpenseId(l.expenseSourceId) ?? normalizeExpenseId(l.rawExpenseId),
+      accountSourceId: l.accountSourceId || null,
       name: l.name ?? "",
       description: l.description ?? "",
       quantity: n(l.quantity),
@@ -1373,40 +1378,50 @@ function ledgerScopeKey(scope: LedgerScope): string {
  * before and after a write so nothing changes a posting on or before the lock date (#211).
  */
 export function lockedPostingsFingerprint(db: DatabaseClient, date: string): string {
-  const baseCurrency = loadReportBusinessInfo(db).baseCurrency;
-  const data = loadEnrichedInvoicesAndLines(db, baseCurrency);
-  const pays = loadEnrichedPayments(db, data.invoices, baseCurrency);
-  // An order-free sum of each line's hashes, read as the ledger is posted: years of lines are never
-  // all held in memory (a Durable Object has 128 MB).
+  // An order-free sum of each line's hashes.
   let count = 0;
   let sumA = 0;
   let sumB = 0;
-  loadLedgerLines(db, {
-    baseCurrency,
-    expenseTaxRecoverable: loadReportBusinessInfo(db).expenseTaxRecoverable,
-    invoices: data.invoices,
-    invoiceLines: data.lines,
-    payments: pays,
-    onLine: (d) => {
-      if ((d.userEnteredDate ?? "").slice(0, 10) > date) return;
-      const text = [
-        (d.userEnteredDate ?? "").slice(0, 10),
-        d.accountNumber || d.accountName,
-        d.accountType,
-        d.subAccountSourceId ?? "",
-        d.currencyCode,
-        d.debitAmount,
-        d.creditAmount,
-        d.invoiceSourceId ?? "",
-        d.paymentSourceId ?? "",
-        d.expenseSourceId ?? "",
-      ].join("|");
-      count += 1;
-      sumA = (sumA + hash32(text, 0x811c9dc5)) % 4_294_967_296;
-      sumB = (sumB + hash32(text, 0x01000193)) % 4_294_967_296;
-    },
+  eachLedgerLine(db, (d) => {
+    if ((d.userEnteredDate ?? "").slice(0, 10) > date) return;
+    const text = [
+      (d.userEnteredDate ?? "").slice(0, 10),
+      d.accountNumber || d.accountName,
+      d.accountType,
+      d.subAccountSourceId ?? "",
+      d.currencyCode,
+      d.debitAmount,
+      d.creditAmount,
+      d.invoiceSourceId ?? "",
+      d.paymentSourceId ?? "",
+      d.expenseSourceId ?? "",
+    ].join("|");
+    count += 1;
+    sumA = (sumA + hash32(text, 0x811c9dc5)) % 4_294_967_296;
+    sumB = (sumB + hash32(text, 0x01000193)) % 4_294_967_296;
   });
   return `${count}:${sumA}:${sumB}`;
+}
+
+/**
+ * The whole ledger, every currency, read as it is posted: years of lines are never all held in memory
+ * (a Durable Object has 128 MB).
+ */
+export function eachLedgerLine(
+  db: DatabaseClient,
+  onLine: NonNullable<Parameters<typeof loadLedgerLines>[1]["onLine"]>,
+): void {
+  const { baseCurrency, expenseTaxRecoverable } = loadReportBusinessInfo(db);
+  const { invoices, lines: invoiceLines } = loadEnrichedInvoicesAndLines(db, baseCurrency);
+  const payments = loadEnrichedPayments(db, invoices, baseCurrency);
+  loadLedgerLines(db, {
+    baseCurrency,
+    expenseTaxRecoverable,
+    invoices,
+    invoiceLines,
+    payments,
+    onLine,
+  });
 }
 
 /** FNV-1a over a string's UTF-16 code units, from `seed`. */
@@ -1891,8 +1906,13 @@ function buildReport(
   }
   const currency = (rawCurrency || baseCurrency).toUpperCase();
   reportScale = moneyScale(currency);
+  // Not asked for: the business's accounting method (Settings → Accounting, #1554).
   const accountingMethod: "accrual" | "cash" =
-    methodParam === "cash" || methodParam === "collected" ? "cash" : "accrual";
+    methodParam === "cash" || methodParam === "collected"
+      ? "cash"
+      : methodParam === "accrual"
+        ? "accrual"
+        : getBusinessProfile(db).accountingMethod;
 
   // Point-in-time reports accept `asOf` (alias for `end`) and are labelled "As of".
   if (params.asOf && !params.end) params = { ...params, end: params.asOf };
@@ -2741,47 +2761,100 @@ function buildReport(
           addMoney(billedExpByInvoice.get(l.invoiceSourceId) ?? 0, l.discountedAmount),
         );
       }
+      // Names can repeat or change. Split by id so a rename can't move a rounding cent.
+      const accountsByInvoice = new Map<string, Map<string, number>>();
+      const accountLabels = new Map<string, { name: string; number: string }>();
+      const accountLines = getInvoiceData().lines.filter(
+        (l) => l.accountSourceId && !l.expenseSourceId && l.discountedAmount !== 0,
+      );
+      if (accountLines.length > 0) {
+        const dateOf = new Map(getInvoiceData().invoices.map((i) => [i.sourceId, i.createDate]));
+        for (const l of accountLines) {
+          const date = dateOf.get(l.invoiceSourceId);
+          const account = accountFor.income(l.accountSourceId, date);
+          if (
+            !account.subAccountSourceId &&
+            account.accountSourceId === accountFor.role("revenue", date).accountSourceId
+          )
+            continue;
+          const id = l.accountSourceId!;
+          accountLabels.set(id, {
+            name: account.subAccountName || account.accountName,
+            number: [account.accountNumber, account.subAccountNumber].filter(Boolean).join("-"),
+          });
+          const byAccount = accountsByInvoice.get(l.invoiceSourceId) ?? new Map<string, number>();
+          byAccount.set(id, addMoney(byAccount.get(id) ?? 0, l.discountedAmount));
+          accountsByInvoice.set(l.invoiceSourceId, byAccount);
+        }
+      }
+      const accountIncome = new Map<string, { monthly: number[]; total: number }>();
+      const addAccountIncome = (accounts: Array<[string, number]>, idx: number) => {
+        for (const [id, amount] of accounts) {
+          const g = accountIncome.get(id) ?? { monthly: makeSeries(), total: 0 };
+          g.total = addMoney(g.total, amount);
+          if (idx >= 0) g.monthly[idx] = addMoney(g.monthly[idx], amount);
+          accountIncome.set(id, g);
+        }
+      };
 
       let totalSales = 0;
       let totalBilledExpenses = 0;
       if (isCash) {
         const invById =
-          billedExpByInvoice.size > 0
+          billedExpByInvoice.size > 0 || accountsByInvoice.size > 0
             ? new Map(getInvoiceData().invoices.map((i) => [i.sourceId, i]))
             : null;
         const splitCashReceipt = (
           receiptId: string,
           invoiceSourceId: string | null,
           amt: number,
-        ): { regular: number; billed: number } => {
-          if (!invById || !invoiceSourceId) return { regular: amt, billed: 0 };
+        ): { regular: number; billed: number; accounts: Array<[string, number]> } => {
+          const whole = { regular: amt, billed: 0, accounts: [] };
+          if (!invById || !invoiceSourceId) return whole;
           const billedInv = billedExpByInvoice.get(invoiceSourceId) ?? 0;
-          if (billedInv === 0) return { regular: amt, billed: 0 };
+          const accountsInv = [...(accountsByInvoice.get(invoiceSourceId) ?? [])];
+          if (billedInv === 0 && accountsInv.length === 0) return whole;
           const inv = invById.get(invoiceSourceId);
           const doc = getInvoiceCash().byInvoice.get(invoiceSourceId);
           const step = getInvoiceCash().byEntry.get(receiptId);
-          if (!inv || !doc || !step || doc.grossMinor <= 0) return { regular: amt, billed: 0 };
+          if (!inv || !doc || !step || doc.grossMinor <= 0) return whole;
           const scale = moneyScale(currency);
           const billedMinor = amountToMinor(billedInv, scale);
-          const regularMinor = doc.netMinor - billedMinor;
+          const accountParts = accountsInv.map(([id, v]) => ({
+            minor: amountToMinor(v, scale),
+            key: `account:${id}`,
+          }));
+          const regularMinor =
+            doc.netMinor - billedMinor - accountParts.reduce((sum, p) => sum + p.minor, 0);
           const parts = stepSignedPartsMinor(
             doc,
             [
               { minor: regularMinor, key: "invoice" },
               { minor: billedMinor, key: "billed-expenses" },
+              ...accountParts,
             ],
             (pos) => docShareMinor(doc, doc.netMinor, pos),
             step,
           );
           const billed = minorToAmount(parts[1], scale);
-          return { regular: addMoney(amt, -billed), billed };
+          const accounts = accountsInv.map(([id], i): [string, number] => [
+            id,
+            minorToAmount(parts[i + 2], scale),
+          ]);
+          const regular = addMoney(amt, -billed, ...accounts.map(([, v]) => -v));
+          return { regular, billed, accounts };
         };
         for (const s of periodPayments) {
           const amt = receiptIncome(getInvoiceCash().byEntry, s.id, s.amount, currency);
-          const { regular, billed } = splitCashReceipt(s.id, s.payment.invoiceSourceId, amt);
+          const { regular, billed, accounts } = splitCashReceipt(
+            s.id,
+            s.payment.invoiceSourceId,
+            amt,
+          );
           totalSales = addMoney(totalSales, regular);
           totalBilledExpenses = addMoney(totalBilledExpenses, billed);
           const idx = bucketIndex(s.payment.date);
+          addAccountIncome(accounts, idx);
           if (idx >= 0) {
             salesMonthly[idx] = addMoney(salesMonthly[idx], regular);
             if (billed !== 0)
@@ -2797,34 +2870,37 @@ function buildReport(
           const idx = bucketIndex(rev.date);
           if (idx >= 0) salesMonthly[idx] = addMoney(salesMonthly[idx], -rev.amount);
         }
-        // A refund of an online payment: income given back on the refund's date (#712). A
-        // zero-total exchange invoice: its signed net on its date (#872).
-        for (const r of [...getPaymentRefundReceipts(), ...getZeroSettlements()]) {
+        // A refund of an online payment: income given back on the refund's date (#712).
+        for (const r of getPaymentRefundReceipts()) {
           if (r.currencyCode !== currency || !inRange(r.date, period.start, period.end)) continue;
           const amt = receiptIncome(getInvoiceCash().byEntry, r.id, r.amount, currency);
-          const { regular, billed } = splitCashReceipt(r.id, r.invoiceSourceId, amt);
+          const { regular, billed, accounts } = splitCashReceipt(r.id, r.invoiceSourceId, amt);
           totalSales = addMoney(totalSales, regular);
           totalBilledExpenses = addMoney(totalBilledExpenses, billed);
           const idx = bucketIndex(r.date);
+          addAccountIncome(accounts, idx);
           if (idx >= 0) {
             salesMonthly[idx] = addMoney(salesMonthly[idx], regular);
             if (billed !== 0)
               billedExpensesMonthly[idx] = addMoney(billedExpensesMonthly[idx], billed);
           }
         }
-      } else {
-        for (const inv of periodInvoices) {
-          const amt = invoiceIncome(inv);
-          const billed = billedExpByInvoice.get(inv.sourceId) ?? 0;
-          const regular = billed !== 0 ? addMoney(amt, -billed) : amt;
-          totalSales = addMoney(totalSales, regular);
-          totalBilledExpenses = addMoney(totalBilledExpenses, billed);
-          const idx = bucketIndex(inv.createDate);
-          if (idx >= 0) {
-            salesMonthly[idx] = addMoney(salesMonthly[idx], regular);
-            if (billed !== 0)
-              billedExpensesMonthly[idx] = addMoney(billedExpensesMonthly[idx], billed);
-          }
+      }
+      for (const inv of periodInvoices) {
+        // A zero-total exchange settles on its date, even when its accounts offset exactly (#872).
+        if (isCash && toMinor(inv.amount) !== 0) continue;
+        const amt = invoiceIncome(inv);
+        const billed = billedExpByInvoice.get(inv.sourceId) ?? 0;
+        const accounts = [...(accountsByInvoice.get(inv.sourceId) ?? [])];
+        const regular = addMoney(amt, -billed, ...accounts.map(([, v]) => -v));
+        totalSales = addMoney(totalSales, regular);
+        totalBilledExpenses = addMoney(totalBilledExpenses, billed);
+        const idx = bucketIndex(inv.createDate);
+        addAccountIncome(accounts, idx);
+        if (idx >= 0) {
+          salesMonthly[idx] = addMoney(salesMonthly[idx], regular);
+          if (billed !== 0)
+            billedExpensesMonthly[idx] = addMoney(billedExpensesMonthly[idx], billed);
         }
       }
 
@@ -3031,6 +3107,25 @@ function buildReport(
       }
 
       const invoiceTotal = totalSales;
+      // By transaction type, an invoice's income is one amount whatever accounts it posts to.
+      let invoicesTotal = invoiceTotal;
+      const invoicesMonthly = [...salesMonthly];
+      const nameCounts = new Map([["Sales", 1]]);
+      for (const id of accountIncome.keys()) {
+        const { name } = accountLabels.get(id)!;
+        nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+      }
+      for (const [id, a] of accountIncome) {
+        const { name, number } = accountLabels.get(id)!;
+        const label = nameCounts.get(name)! > 1 ? `${name} (${number || id})` : name;
+        const g = otherIncomeGroups.get(label) ?? { monthly: makeSeries(), total: 0 };
+        otherIncomeGroups.set(label, {
+          total: addMoney(g.total, a.total),
+          monthly: g.monthly.map((v, i) => addMoney(v, a.monthly[i])),
+        });
+        invoicesTotal = addMoney(invoicesTotal, a.total);
+        a.monthly.forEach((v, i) => (invoicesMonthly[i] = addMoney(invoicesMonthly[i], v)));
+      }
       const hasBilledExpenses = hasNonZero(billedExpensesMonthly, totalBilledExpenses);
       const salesOnlyMonthly = salesMonthly.map((v, i) =>
         addMoney(v, billedExpensesMonthly[i], creditNotesMonthly[i], refundsMonthly[i]),
@@ -3284,7 +3379,7 @@ function buildReport(
               label: isCash ? "Payments" : "Invoices",
               key: "income:invoices",
               parentKey: "income",
-              cells: cellsFor(salesMonthly, invoiceTotal),
+              cells: cellsFor(invoicesMonthly, invoicesTotal),
               kind: "line",
               indent: true,
               indentLevel: 1,
@@ -7023,8 +7118,11 @@ function buildReport(
     }
 
     case "online-payments": {
+      // A declined attempt (#1545) took no money: never in Gross, Fees or Net.
       const allOrders = visible(db.select().from(onlinePaymentOrders).all()).filter(
-        (o) => (o.currencyCode || baseCurrency).toUpperCase() === currency,
+        (o) =>
+          (o.currencyCode || baseCurrency).toUpperCase() === currency &&
+          !isNoMoneyOrderStatus(o.status),
       );
       const payIds = [
         ...new Set(
@@ -10532,7 +10630,8 @@ function shiftIsoDate(iso: string, days: number): string {
   const d = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
   if (Number.isNaN(d.getTime())) return iso;
   d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
+  // The day after All Time's end is "+010000-01-01", which sorts before every other date.
+  return d.getUTCFullYear() > 9999 ? OPEN_END : d.toISOString().slice(0, 10);
 }
 
 function utcInstant(value: string): number | null {

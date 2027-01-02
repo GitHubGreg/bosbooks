@@ -137,14 +137,8 @@ test("sending several drafts says which one the lock date holds back, and sends 
   await expect(table).toContainText(locked.invoiceNumber);
   await expect(table).toContainText(open.invoiceNumber);
   await page.getByRole("checkbox", { name: "Select all rows on page" }).check();
-  const inline = page.locator(".ui-bulk-bar").getByRole("button", { name: "Send by Email" });
-  const more = page.getByRole("button", { name: "More Bulk Actions" });
-  await expect(inline.or(more).first()).toBeVisible();
-  if (await inline.isVisible()) await inline.click();
-  else {
-    await more.click();
-    await page.getByRole("menuitem", { name: "Send by Email" }).click();
-  }
+  await page.getByRole("button", { name: "Bulk Actions" }).click();
+  await page.getByRole("menuitem", { name: "Send by Email" }).click();
   await expect(page.locator(".toast-wrap")).toContainText(
     `Sent 1 of 2. Not sent: ${locked.invoiceNumber}: Your books are locked through 06/30/${LOCK_YEAR}`,
   );
@@ -249,4 +243,41 @@ test("a bank account's type can be changed to a credit card", async ({ page }) =
     `/api/resources/bankConnections/${account.sourceId}`,
   );
   expect(after.accountType).toBe("credit_card");
+});
+
+test("a locked month that changed shows on Reports, until its new figures are kept", async ({
+  page,
+}) => {
+  const lock = () =>
+    api(page, "PUT", "/api/settings/accounting", { financialLockDate: LOCK_YEAR + "-06-30" });
+  const expense = await create(page, "expenses", {
+    vendor: uniq("Reopened Vendor"),
+    amount: 50,
+    date: LOCK_YEAR + "-05-12",
+  });
+  await lock();
+  const { version } = await api(page, "GET", "/api/reports/locked-months");
+  await api(page, "POST", "/api/reports/locked-months", { version });
+  await page.goto("/reports");
+  await expect(page.getByRole("heading", { name: "Reports", exact: true })).toBeVisible();
+  const notice = page.getByRole("region", { name: "Locked months that changed" });
+  await expect(notice).toBeHidden();
+
+  // Unlocked, changed and locked again.
+  await clearLock(page);
+  await api(page, "PUT", "/api/resources/expenses/" + expense.sourceId, { amount: 75 });
+  await lock();
+  await page.goto("/settings/accounting");
+  await expect(notice).toContainText("May " + LOCK_YEAR + " changed after it was locked");
+  await page.goto("/reports");
+  await expect(notice.getByRole("row", { name: /Total Expenses/ })).toHaveText(
+    /\$50\.00\$75\.00\$25\.00$/,
+  );
+
+  await notice.getByRole("button", { name: "Keep the new figures" }).click();
+  await expect(notice).toBeHidden();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Reports", exact: true })).toBeVisible();
+  await expect(notice).toBeHidden();
+  await clearLock(page);
 });

@@ -4,10 +4,12 @@ import { proposalSectionFileIds, richTextFileIds } from "../shared/rich-text";
 import { simplefinConnectionId, simplefinTransactionId } from "../shared/simplefin-ids";
 import { markImportedMembers } from "./imported-members";
 import { mergeUncategorizedCategories } from "./merge-uncategorized";
+import { ACTIVE_TIMER_WHERE_SQL, HIDDEN_CLIENT_WHERE_SQL } from "./idle-read-indexes";
 import { INVOICE_REMINDERS_WHERE_SQL } from "./invoice-reminders-index";
 import { SECURITY_ADVISORY_WHERE_SQL } from "./security-advisory-index";
 import { ACTIVE_RECURRING_SQL } from "./recurring-active";
 import { BASELINE_SCHEMA_SQL } from "./schema-sql";
+import { tableExists } from "./table-exists";
 
 /** A line quantity as exact units of 1/10000 (migration 28). */
 function scaledQuantity(value: string | null): bigint {
@@ -2294,7 +2296,120 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    id: 70,
+    name: "time_intake_links",
+    // Which time entry came from which entry of another app (#1017, src/server/ops/time-intake.ts,
+    // the only code that reads or writes it).
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS time_intake_links (
+          user_source_id TEXT NOT NULL,
+          source TEXT NOT NULL,
+          external_id TEXT NOT NULL,
+          day TEXT NOT NULL,
+          time_entry_source_id TEXT NOT NULL,
+          sent_json TEXT NOT NULL,
+          PRIMARY KEY (user_source_id, source, external_id)
+        );
+        CREATE INDEX IF NOT EXISTS time_intake_links_day_idx
+          ON time_intake_links (user_source_id, source, day);
+        -- Runs again when a backup from before this table is restored. Its ids start over, so a link
+        -- kept from before the restore could point at someone's hand-logged time.
+        DELETE FROM time_intake_links;
+      `);
+    },
+  },
+  {
+    id: 71,
+    name: "income_accounts",
+    // An item or service can post its income to a chosen account, and an invoice line keeps the one
+    // it was added with. NULL is the default Sales account, so existing books post where they did.
+    // Safe to re-run.
+    up(db) {
+      for (const table of ["items", "services", "invoice_lines"]) {
+        const columns = db.prepare(`PRAGMA table_info("${table}")`).all() as Array<{
+          name: string;
+        }>;
+        if (!columns.some((c) => c.name === "account_source_id"))
+          db.exec(`ALTER TABLE ${table} ADD COLUMN account_source_id TEXT`);
+      }
+    },
+  },
+  {
+    id: 72,
+    name: "idle_read_indexes",
+    // Every open tab asks for the timer every 15 seconds, and most of those requests start the idle
+    // database again: what they look up comes from an index instead of the whole table, because
+    // Cloudflare's free plan stops a database at 5 million rows read in a day. Safe to re-run.
+    up(db) {
+      db.exec(IDLE_READ_INDEXES_SQL);
+    },
+  },
+  {
+    id: 73,
+    name: "locked_months",
+    // What each locked month's accounts said when it was locked, so a later change to them shows
+    // (src/server/repositories/locked-months.ts). Books that are already locked keep today's
+    // figures at start-up.
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS locked_months (
+          month TEXT PRIMARY KEY,
+          figures_json TEXT NOT NULL,
+          kept_at TEXT NOT NULL
+        );
+        -- Runs again when a backup from before this table is restored: the figures were other books'.
+        DELETE FROM locked_months;
+      `);
+    },
+  },
+  {
+    id: 74,
+    name: "client_project_po_numbers",
+    // A PO number on a client and on a project, copied onto their new invoices, estimates and
+    // recurring templates (#1556). Safe to re-run.
+    up(db) {
+      for (const table of ["clients", "projects"]) {
+        const columns = db.prepare(`PRAGMA table_info("${table}")`).all() as Array<{
+          name: string;
+        }>;
+        if (!columns.some((c) => c.name === "po_number"))
+          db.exec(`ALTER TABLE ${table} ADD COLUMN po_number TEXT`);
+      }
+    },
+  },
+  {
+    id: 75,
+    name: "bank_match_remainder",
+    // A deposit matched to several records can book what's left over as a transfer from another
+    // of your accounts, owner's equity or a loan (#1563): its type, signed amount (positive is money
+    // out, as the bank line's), the other account and, for a transfer, the other side's line.
+    // Safe to re-run.
+    up(db) {
+      const columns = db.prepare(`PRAGMA table_info("bank_transaction_matches")`).all() as Array<{
+        name: string;
+      }>;
+      for (const column of [
+        "remainder_type",
+        "remainder_amount",
+        "remainder_account_source_id",
+        "remainder_source_id",
+      ])
+        if (!columns.some((c) => c.name === column))
+          db.exec(`ALTER TABLE bank_transaction_matches ADD COLUMN ${column} TEXT`);
+    },
+  },
 ];
+
+/** Migration 72's indexes (also in ./schema.ts). */
+export const IDLE_READ_INDEXES_SQL = `
+  CREATE INDEX IF NOT EXISTS time_entries_active_idx ON time_entries (id)
+    WHERE ${ACTIVE_TIMER_WHERE_SQL};
+  CREATE INDEX IF NOT EXISTS clients_hidden_idx ON clients (visibility_state)
+    WHERE ${HIDDEN_CLIENT_WHERE_SQL};
+  CREATE INDEX IF NOT EXISTS projects_manager_idx ON projects (project_manager_id);
+`;
 
 /** Migration 60's partial index (also in ./schema.ts). */
 export const SECURITY_ADVISORY_INDEX_SQL = `
@@ -2453,13 +2568,8 @@ export function schemaStatus(db: MigratableDatabase): {
   latest: number;
   pending: number[];
 } {
-  const exists = db
-    .prepare(
-      "SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
-    )
-    .all().length;
   const done = new Set(
-    exists
+    tableExists(db, "schema_migrations")
       ? (db.prepare("SELECT id FROM schema_migrations").all() as Array<{ id: number }>).map((row) =>
           Number(row.id),
         )

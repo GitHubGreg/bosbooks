@@ -2,7 +2,8 @@
  * Worker side of Better Auth: serialises the request, runs it in the database Durable Object (one
  * RPC, like `callDb`) and rebuilds the response.
  */
-import { requestStub } from "../rpc";
+import { databaseStub, requestStub } from "../rpc";
+import { PRIMARY_DO_NAME, UNKNOWN_BUSINESS_RESPONSE } from "../directory/identity";
 import { isBusinessId } from "../business-id";
 import { isBusinessMcpEndpoint } from "../business-routing";
 import { BodyTooLargeError, readLimitedText } from "../request-body";
@@ -24,6 +25,14 @@ const BETTER_AUTH_PATHS = new Set([
   "/api/auth/two-factor/verify-totp",
   "/api/auth/two-factor/verify-backup-code",
   "/api/auth/two-factor/generate-backup-codes",
+  // Passkeys (#1495): sign in with one, and add, list, rename or remove your own.
+  "/api/auth/passkey/generate-authenticate-options",
+  "/api/auth/passkey/verify-authentication",
+  "/api/auth/passkey/generate-register-options",
+  "/api/auth/passkey/verify-registration",
+  "/api/auth/passkey/list-user-passkeys",
+  "/api/auth/passkey/update-passkey",
+  "/api/auth/passkey/delete-passkey",
   "/api/auth/oauth2/authorize",
   "/api/auth/oauth2/token",
   "/api/auth/oauth2/register",
@@ -58,7 +67,10 @@ export async function forwardToAuth(request: Request): Promise<Response> {
   // business: the one switched to, or business #1).
   const target = await requestStub(request);
   if (!target) return new Response(JSON.stringify({ error: "Unknown business" }), { status: 404 });
-  const res = await target.stub.auth(serialized, { doName: target.doName });
+  let res = await target.stub.auth(serialized, { doName: target.doName });
+  // A tab or cookie still names a deleted business: signing in works through business #1.
+  if (res.status === 404 && res.body === UNKNOWN_BUSINESS_RESPONSE.body)
+    res = await databaseStub().auth(serialized, { doName: PRIMARY_DO_NAME });
   const out = new Headers();
   for (const [key, value] of res.headers) out.append(key, value);
   out.set("X-Content-Type-Options", "nosniff");

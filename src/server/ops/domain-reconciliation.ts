@@ -7,7 +7,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { bankTransactions, creditNotes, expenses, otherIncomes, payments } from "../../db/schema";
 import { toThousandths } from "../../shared/money";
-import { transactionsMatchedTo } from "../repositories/bank-match-records";
+import { REMAINDER_TYPES, transactionsMatchedTo } from "../repositories/bank-match-records";
 import { getBusinessProfile } from "../settings-store";
 import {
   completeReconciliation,
@@ -30,6 +30,7 @@ import {
   updateReconciliation,
 } from "../services/reconciliation-service";
 import { recordTransfer, suggestTransfers, transferCandidates } from "../banking/transfers";
+import { MAX_SPLIT_PARTS, reclassifyBankTransaction } from "../banking/reclassify";
 import { aiCategoryForBankTransaction } from "../ai/bank-category";
 import { actorOf, asClientError, PathId } from "./domain-shared";
 import { assertClientRefsVisible, assertVisible, filterVisible } from "./record-scope";
@@ -353,6 +354,18 @@ export const MatchSeveralBody = z.object({
     .array(z.object({ type: z.enum(RECORD_MATCH_TYPES), sourceId: z.string().min(1).max(300) }))
     .min(1)
     .max(500),
+  /**
+   * What's left after the records (#1563): a transfer from or to another of your accounts
+   * (optionally linked to that account's equal and opposite line), owner's equity or a loan.
+   */
+  remainder: z
+    .object({
+      type: z.enum(REMAINDER_TYPES),
+      accountSourceId: z.string().max(300).nullable().optional(),
+      counterpartSourceId: z.string().max(300).nullable().optional(),
+    })
+    .nullable()
+    .optional(),
 });
 
 /** Several transactions to one record, or one transaction to several records. */
@@ -369,6 +382,7 @@ export const matchSeveral = defineOp({
         transactionId,
         body.records,
         body.additionalTransactionIds,
+        body.remainder ?? null,
       ),
     );
     ctx.services.recordEvent("banking.transaction.match", "reconciliation", {
@@ -376,6 +390,7 @@ export const matchSeveral = defineOp({
       type: "multiple",
       records: body.records,
       additionalTransactionIds: body.additionalTransactionIds,
+      ...(body.remainder ? { remainder: body.remainder } : {}),
     });
     return withVisibleMatches(ctx, result);
   },
@@ -393,6 +408,55 @@ export const unmatch = defineOp({
       ...(result.counterpartSourceId ? { counterpartSourceId: result.counterpartSourceId } : {}),
     });
     return withVisibleMatches(ctx, result);
+  },
+});
+
+const CategoryId = z.string().max(300).nullable().optional();
+
+export const ReclassifyBody = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("category"), categorySourceId: CategoryId }),
+  z.object({
+    type: z.literal("split"),
+    parts: z
+      .array(
+        z.object({
+          categorySourceId: CategoryId,
+          amount: z.union([z.string().max(32), z.number()]),
+        }),
+      )
+      .min(2)
+      .max(MAX_SPLIT_PARTS),
+  }),
+  z.object({
+    type: z.literal("transfer"),
+    counterpartSourceId: z.string().max(300).nullable().optional(),
+  }),
+  z.object({ type: z.literal("owner_equity") }),
+  z.object({ type: z.literal("loan") }),
+]);
+
+/**
+ * Reclassifies a bank line (#1523): another category, a split across categories, a transfer, owner's
+ * equity or a loan, also in a completed reconciliation. Its amount and date stay.
+ */
+export const reclassify = defineOp({
+  access: "session",
+  input: TransactionIdInput.extend({ body: ReclassifyBody }),
+  run: async (ctx, { transactionId, body }) => {
+    assertCurrentMatchVisible(ctx, transactionId);
+    if (body.type === "transfer" && body.counterpartSourceId)
+      assertCurrentMatchVisible(ctx, body.counterpartSourceId);
+    const result = await asClientError(() =>
+      reclassifyBankTransaction(ctx.db, transactionId, body),
+    );
+    ctx.services.recordEvent("banking.transaction.reclassify", "reconciliation", {
+      userSourceId: ctx.session?.userSourceId ?? null,
+      transactionId,
+      reconciled: result.reconciled,
+      before: result.before,
+      after: result.after,
+    });
+    return withVisibleMatches(ctx, { ok: true as const, ...result });
   },
 });
 

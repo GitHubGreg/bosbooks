@@ -25,6 +25,8 @@ export const DEMO_BLOCKED: Readonly<Record<string, string>> = {
   "business.initialize": "Creating another business",
   "business.acceptInvitation": "Joining another business",
   "business.leave": "Leaving the business",
+  "business.delete": "Deleting the business",
+  "business.restore": "Restoring a business",
   "team.create": "Inviting team members",
   "team.invite": "Inviting team members",
   "team.sendPasswordReset": "Password resets",
@@ -49,6 +51,7 @@ export const DEMO_BLOCKED: Readonly<Record<string, string>> = {
   // Money, imports and everything that calls out.
   "import.*": "The FreshBooks import",
   "webhooks.*": "Webhooks",
+  "plugins.*": "Plugins",
   "backups.*": "Backups",
   "plaid.*": "Bank feeds",
   "banking.sync": "Bank feeds",

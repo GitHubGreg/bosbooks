@@ -330,7 +330,7 @@ const TOOLS: ToolDef[] = [
         method: {
           type: "string",
           enum: ["accrual", "cash"],
-          description: "Accounting method (default: accrual)",
+          description: "Accounting method (default: the business's, Settings → Accounting)",
         },
         compare: {
           type: "string",
@@ -551,7 +551,7 @@ const TOOLS: ToolDef[] = [
         data: {
           type: "object",
           description:
-            "Client fields (e.g. organization, firstName, lastName, email, phone, currencyCode, street, city, province, postalCode, country, note)",
+            "Client fields (e.g. organization, firstName, lastName, email, phone, currencyCode, street, city, province, postalCode, country, note, poNumber: copied onto their new invoices and estimates)",
         },
       },
       required: ["data"],
@@ -1036,7 +1036,7 @@ const TOOLS: ToolDef[] = [
   {
     name: "bank_match_candidates",
     description:
-      "Find available records and other unmatched transactions in this bank account. Bank amounts are negative for deposits. Search records by name, amount or date.",
+      "Find available records and other unmatched transactions in this bank account. Bank amounts are negative for deposits. Payments and other income include their payment method. Search records by name, amount, date or payment method.",
     readOnly: true,
     inputSchema: {
       type: "object",
@@ -1050,7 +1050,7 @@ const TOOLS: ToolDef[] = [
   {
     name: "match_bank_transactions",
     description:
-      "Match one bank transaction to several records, or one record to a transaction plus additionalTransactionIds. Signed totals must agree exactly. Matching several records replaces the line's prior match.",
+      "Match one bank transaction to several records, or one record to a transaction plus additionalTransactionIds. Signed totals must agree exactly, unless `remainder` books what's left of the transaction after its records (one or more): a transfer from or to another of your accounts (accountSourceId; counterpartSourceId links that account's unmatched, equal and opposite line), owner's equity or a loan. Matching several records replaces the line's prior match.",
     readOnly: false,
     inputSchema: {
       type: "object",
@@ -1069,6 +1069,15 @@ const TOOLS: ToolDef[] = [
             },
             required: ["type", "sourceId"],
           },
+        },
+        remainder: {
+          type: ["object", "null"],
+          properties: {
+            type: { type: "string", enum: ["transfer", "owner_equity", "loan"] },
+            accountSourceId: { type: ["string", "null"] },
+            counterpartSourceId: { type: ["string", "null"] },
+          },
+          required: ["type"],
         },
       },
       required: ["transactionId", "records"],
@@ -1091,6 +1100,48 @@ const TOOLS: ToolDef[] = [
     staticPermission: { method: "POST", pathname: "/api/banking/transactions/id/unmatch" },
     permission: () => ({ method: "POST", pathname: "/api/banking/transactions/id/unmatch" }),
     execute: (ctx, args) => runOp(ctx, reconciliation.unmatch, args),
+  },
+  {
+    name: "reclassify_bank_transaction",
+    description:
+      "Reclassify a bank transaction, also one in a finished reconciliation: another expense category (or, for money in, the expense refund's category), a split across expense categories whose amounts add up to the transaction exactly, a transfer (optionally with the other side in another of your accounts), owner's equity or a loan. Its amount and date never change. Refused for a transaction matched to a record (expense entered by hand, payment, other income, bill payment), and in a locked period.",
+    readOnly: false,
+    inputSchema: {
+      type: "object",
+      properties: {
+        transactionId: { type: "string" },
+        type: { type: "string", enum: ["category", "split", "transfer", "owner_equity", "loan"] },
+        categorySourceId: {
+          type: ["string", "null"],
+          description: "For type category: the expense category; null for Uncategorized.",
+        },
+        parts: {
+          type: "array",
+          minItems: 2,
+          maxItems: 50,
+          description: "For type split: each part's category and positive amount.",
+          items: {
+            type: "object",
+            properties: {
+              categorySourceId: { type: ["string", "null"] },
+              amount: { type: "string" },
+            },
+            required: ["amount"],
+          },
+        },
+        counterpartSourceId: {
+          type: ["string", "null"],
+          description: "For type transfer: the other side's bank transaction, if any.",
+        },
+      },
+      required: ["transactionId", "type"],
+    },
+    staticPermission: { method: "POST", pathname: "/api/banking/transactions/id/reclassify" },
+    permission: () => ({ method: "POST", pathname: "/api/banking/transactions/id/reclassify" }),
+    execute: (ctx, args) => {
+      const { transactionId, ...body } = args;
+      return runOp(ctx, reconciliation.reclassify, { transactionId, body });
+    },
   },
 
   // Projects & Time Tracking
@@ -1119,7 +1170,7 @@ const TOOLS: ToolDef[] = [
         data: {
           type: "object",
           description:
-            "Project fields (e.g. title, clientSourceId, projectType hourly_rate|fixed_price, billingMethod project_rate|service_rate|team_member_rate|business_rate, rate, fixedPrice, budgetHours, dueDate, description)",
+            "Project fields (e.g. title, clientSourceId, projectType hourly_rate|fixed_price, billingMethod project_rate|service_rate|team_member_rate|business_rate, rate, fixedPrice, budgetHours, dueDate, description, poNumber: copied onto its new invoices ahead of the client's)",
         },
       },
       required: ["data"],
