@@ -6145,3 +6145,60 @@ main.content:focus {
 .settings-detail-body code {
   overflow-wrap: anywhere;
 }
+.modal.time-review-modal {
+  width: min(860px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+}
+.time-review-modal .modal-body {
+  overflow: auto;
+  max-height: min(70vh, 720px);
+}
+.time-review-report {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.time-review-report h4 {
+  margin: 0 0 8px;
+  color: var(--ui-navy);
+  font-size: 15px;
+}
+.time-review-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.time-review-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.time-review-report mark {
+  background: #fde8c8;
+  color: inherit;
+  padding: 0 2px;
+}
+.time-review-suggest {
+  color: var(--ui-navy);
+  font-weight: 600;
+}
+.time-review-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.time-review-copy pre {
+  margin: 0;
+  width: 100%;
+  white-space: pre-wrap;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font: inherit;
+}

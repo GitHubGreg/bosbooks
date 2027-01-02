@@ -33,6 +33,7 @@ import * as paymentThankYou from "./payment-thank-you";
 import * as savedCards from "./saved-cards";
 import * as taxPayments from "./domain-tax-payments";
 import * as timer from "./domain-timer";
+import * as timeReview from "./time-review";
 import * as virtualTerminal from "./virtual-terminal";
 
 export const domainOps = {
@@ -51,6 +52,7 @@ export const domainOps = {
   "onlinePayments.listPage": listPages.onlinePaymentsPage,
   "expenses.listPage": listPages.expensesPage,
   "timeEntries.listPage": listPages.timeEntriesPage,
+  "timeEntries.aiReview": timeReview.review,
   "timer.get": timer.get,
   "timer.save": timer.save,
   "timer.clear": timer.clear,

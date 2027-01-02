@@ -487,16 +487,18 @@ export function Modal({
   onClose,
   children,
   footer,
+  className,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   footer: ReactNode;
+  className?: string;
 }) {
   const titleId = useId();
   return (
     <ModalBackdrop onClose={onClose}>
-      <DialogBox onClose={onClose} aria-labelledby={titleId}>
+      <DialogBox onClose={onClose} aria-labelledby={titleId} className={className}>
         <div className="modal-head">
           <h3 id={titleId}>{title}</h3>
           <button type="button" className="icon-x" onClick={onClose} aria-label="Close">

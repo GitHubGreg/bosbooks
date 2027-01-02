@@ -205,6 +205,7 @@ import { Route as ApiSystemUpdateRouteImport } from "./routes/api/system/update"
 import { Route as ApiTaxPaymentsSourceIdRouteImport } from "./routes/api/tax-payments/$sourceId"
 import { Route as ApiTeamMembersSourceIdRouteImport } from "./routes/api/team-members/$sourceId"
 import { Route as ApiTeamMembersRolesRouteImport } from "./routes/api/team-members/roles"
+import { Route as ApiTimeEntriesAiReviewRouteImport } from "./routes/api/time-entries/ai-review"
 import { Route as ApiTimeEntriesListRouteImport } from "./routes/api/time-entries/list"
 import { Route as ApiWebhooksPaypalRouteImport } from "./routes/api/webhooks/paypal"
 import { Route as ApiWebhooksPlaidRouteImport } from "./routes/api/webhooks/plaid"
@@ -1395,6 +1396,11 @@ const ApiTeamMembersRolesRoute = ApiTeamMembersRolesRouteImport.update({
   id: "/roles",
   path: "/roles",
   getParentRoute: () => ApiTeamMembersRoute,
+} as any)
+const ApiTimeEntriesAiReviewRoute = ApiTimeEntriesAiReviewRouteImport.update({
+  id: "/api/time-entries/ai-review",
+  path: "/api/time-entries/ai-review",
+  getParentRoute: () => rootRouteImport,
 } as any)
 const ApiTimeEntriesListRoute = ApiTimeEntriesListRouteImport.update({
   id: "/api/time-entries/list",
@@ -2728,6 +2734,7 @@ export interface FileRoutesByFullPath {
   "/api/tax-payments/$sourceId": typeof ApiTaxPaymentsSourceIdRouteWithChildren
   "/api/team-members/$sourceId": typeof ApiTeamMembersSourceIdRouteWithChildren
   "/api/team-members/roles": typeof ApiTeamMembersRolesRoute
+  "/api/time-entries/ai-review": typeof ApiTimeEntriesAiReviewRoute
   "/api/time-entries/list": typeof ApiTimeEntriesListRoute
   "/api/webhooks/paypal": typeof ApiWebhooksPaypalRouteWithChildren
   "/api/webhooks/plaid": typeof ApiWebhooksPlaidRouteWithChildren
@@ -3121,6 +3128,7 @@ export interface FileRoutesByTo {
   "/api/tax-payments/$sourceId": typeof ApiTaxPaymentsSourceIdRouteWithChildren
   "/api/team-members/$sourceId": typeof ApiTeamMembersSourceIdRouteWithChildren
   "/api/team-members/roles": typeof ApiTeamMembersRolesRoute
+  "/api/time-entries/ai-review": typeof ApiTimeEntriesAiReviewRoute
   "/api/time-entries/list": typeof ApiTimeEntriesListRoute
   "/api/webhooks/paypal": typeof ApiWebhooksPaypalRouteWithChildren
   "/api/webhooks/plaid": typeof ApiWebhooksPlaidRouteWithChildren
@@ -3515,6 +3523,7 @@ export interface FileRoutesById {
   "/api/tax-payments/$sourceId": typeof ApiTaxPaymentsSourceIdRouteWithChildren
   "/api/team-members/$sourceId": typeof ApiTeamMembersSourceIdRouteWithChildren
   "/api/team-members/roles": typeof ApiTeamMembersRolesRoute
+  "/api/time-entries/ai-review": typeof ApiTimeEntriesAiReviewRoute
   "/api/time-entries/list": typeof ApiTimeEntriesListRoute
   "/api/webhooks/paypal": typeof ApiWebhooksPaypalRouteWithChildren
   "/api/webhooks/plaid": typeof ApiWebhooksPlaidRouteWithChildren
@@ -3910,6 +3919,7 @@ export interface FileRouteTypes {
     | "/api/tax-payments/$sourceId"
     | "/api/team-members/$sourceId"
     | "/api/team-members/roles"
+    | "/api/time-entries/ai-review"
     | "/api/time-entries/list"
     | "/api/webhooks/paypal"
     | "/api/webhooks/plaid"
@@ -4303,6 +4313,7 @@ export interface FileRouteTypes {
     | "/api/tax-payments/$sourceId"
     | "/api/team-members/$sourceId"
     | "/api/team-members/roles"
+    | "/api/time-entries/ai-review"
     | "/api/time-entries/list"
     | "/api/webhooks/paypal"
     | "/api/webhooks/plaid"
@@ -4696,6 +4707,7 @@ export interface FileRouteTypes {
     | "/api/tax-payments/$sourceId"
     | "/api/team-members/$sourceId"
     | "/api/team-members/roles"
+    | "/api/time-entries/ai-review"
     | "/api/time-entries/list"
     | "/api/webhooks/paypal"
     | "/api/webhooks/plaid"
@@ -5052,6 +5064,7 @@ export interface RootRouteChildren {
   ApiSystemErrorTrackingTestRoute: typeof ApiSystemErrorTrackingTestRoute
   ApiSystemRunAlarmRoute: typeof ApiSystemRunAlarmRoute
   ApiSystemUpdateRoute: typeof ApiSystemUpdateRoute
+  ApiTimeEntriesAiReviewRoute: typeof ApiTimeEntriesAiReviewRoute
   ApiTimeEntriesListRoute: typeof ApiTimeEntriesListRoute
   ApiWebhooksPaypalRoute: typeof ApiWebhooksPaypalRouteWithChildren
   ApiWebhooksPlaidRoute: typeof ApiWebhooksPlaidRouteWithChildren
@@ -6501,6 +6514,13 @@ declare module "@tanstack/react-router" {
       fullPath: "/api/team-members/roles"
       preLoaderRoute: typeof ApiTeamMembersRolesRouteImport
       parentRoute: typeof ApiTeamMembersRoute
+    }
+    "/api/time-entries/ai-review": {
+      id: "/api/time-entries/ai-review"
+      path: "/api/time-entries/ai-review"
+      fullPath: "/api/time-entries/ai-review"
+      preLoaderRoute: typeof ApiTimeEntriesAiReviewRouteImport
+      parentRoute: typeof rootRouteImport
     }
     "/api/time-entries/list": {
       id: "/api/time-entries/list"
@@ -9037,6 +9057,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiSystemErrorTrackingTestRoute: ApiSystemErrorTrackingTestRoute,
   ApiSystemRunAlarmRoute: ApiSystemRunAlarmRoute,
   ApiSystemUpdateRoute: ApiSystemUpdateRoute,
+  ApiTimeEntriesAiReviewRoute: ApiTimeEntriesAiReviewRoute,
   ApiTimeEntriesListRoute: ApiTimeEntriesListRoute,
   ApiWebhooksPaypalRoute: ApiWebhooksPaypalRouteWithChildren,
   ApiWebhooksPlaidRoute: ApiWebhooksPlaidRouteWithChildren,

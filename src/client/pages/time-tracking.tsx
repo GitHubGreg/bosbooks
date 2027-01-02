@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -58,6 +58,8 @@ import { FeedbackModal } from "../components/feedback-modal";
 import { entryIsLocked, entryOnRetainer, projectsForClient } from "./ops/projects";
 import { useTimeEntryBulkActions } from "./ops/time-entry-bulk-actions";
 import { GenerateInvoiceModal } from "./ops/generate-invoice-modal";
+import { TimeEntryAiReviewModal } from "./ops/time-entry-ai-review-modal";
+import { parseTimeEntryDeepLink } from "../../shared/time-entry-review";
 import { useCanRequest } from "../lib/can";
 import {
   memberDisplayName,
@@ -567,6 +569,9 @@ export function TimeTrackingPage() {
   );
   const [copyingWeek, setCopyingWeek] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [aiReviewOpen, setAiReviewOpen] = useState(false);
+  const deepLink = parseTimeEntryDeepLink(routeSearch);
+  const openedDeepLink = useRef<string | null>(null);
 
   // The names of the clients on screen only (the pickers search clients on the server, #492).
   const cMap = useClientNames(
@@ -909,6 +914,52 @@ export function TimeTrackingPage() {
     setNewMemberId(entryIdentityId(e));
     setEditDate(date ?? "");
   };
+
+  // ?date=YYYY-MM-DD&entry=<id> opens that day and expands the entry (AI review links).
+  useEffect(() => {
+    const entryId = deepLink.entry;
+    if (!entryId) return;
+    const key = `${deepLink.date ?? ""}:${entryId}`;
+    if (openedDeepLink.current === key) return;
+    setEntrySearch("");
+    setView("Day");
+    if (deepLink.date) setSelectedDate(deepLink.date);
+    if (windowPending) return;
+    const found =
+      allEntries.find((e) => e.sourceId === entryId) ??
+      (searchQuery.data ?? []).find((e) => e.sourceId === entryId);
+    const open = (entry: GenericRow) => {
+      openedDeepLink.current = key;
+      const date = entryDateISO(entry);
+      if (date) setSelectedDate(date);
+      startEditEntry(entry);
+      window.setTimeout(() => {
+        document.getElementById(`time-entry-${entry.sourceId}`)?.scrollIntoView({
+          block: "center",
+        });
+      }, 50);
+    };
+    if (found) {
+      open(found);
+      return;
+    }
+    let cancelled = false;
+    void apiGet<GenericRow | { data?: GenericRow }>(
+      `/api/resources/timeEntries/${encodeURIComponent(entryId)}`,
+    )
+      .then((row) => {
+        if (cancelled) return;
+        const entry = (row as { data?: GenericRow }).data ?? (row as GenericRow);
+        if (!entry?.sourceId) return;
+        open(entry);
+      })
+      .catch(() => {
+        openedDeepLink.current = key;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [deepLink.date, deepLink.entry, windowPending, allEntries, searchQuery.data]);
 
   /** Timer on a logged entry (FreshBooks: "Start Timer Today" / "Resume Timer on [Day]"). */
   const [playMenuFor, setPlayMenuFor] = useState<string | null>(null);
@@ -1764,7 +1815,7 @@ export function TimeTrackingPage() {
           const note = entryNote(e);
           if (e.sourceId === editingEntryId) {
             return (
-              <tr key={e.sourceId}>
+              <tr key={e.sourceId} id={`time-entry-${e.sourceId}`}>
                 <td colSpan={3} style={{ padding: 0 }}>
                   {renderEntryForm({
                     onSave: handleSaveEditedEntry,
@@ -1779,6 +1830,7 @@ export function TimeTrackingPage() {
           return (
             <tr
               key={e.sourceId}
+              id={`time-entry-${e.sourceId}`}
               tabIndex={0}
               title={
                 entryIsOnInvoice(e)
@@ -2127,6 +2179,9 @@ export function TimeTrackingPage() {
           )}
 
           <div style={{ display: "flex", alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
+            <button type="button" className="btn sm" onClick={() => setAiReviewOpen(true)}>
+              AI check
+            </button>
             <div className="search-wrap" style={{ minWidth: 220, maxWidth: 280 }}>
               <Search />
               <input
@@ -3227,6 +3282,7 @@ export function TimeTrackingPage() {
           refreshKey={entriesQuery.dataUpdatedAt}
         />
       )}
+      {aiReviewOpen ? <TimeEntryAiReviewModal onClose={() => setAiReviewOpen(false)} /> : null}
     </>
   );
 }
