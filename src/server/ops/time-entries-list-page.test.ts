@@ -49,6 +49,13 @@ describe("Time entries list on the server", () => {
     const april = await list("window=1&from=2025-04-01&to=2025-04-30");
     expect(april.rows).toHaveLength(3);
     expect(april.rows[0]).toMatchObject({ clientName: "Acme Inc." });
+    const searched = await list("window=1&q=kickoff");
+    expect(searched.rows).toHaveLength(1);
+    expect(searched.rows[0]).toMatchObject({
+      note: "Kickoff call",
+      clientName: "Acme Inc.",
+    });
+    expect(searched.total).toBe(1);
     const all = await list("all=1");
     expect(all.rows).toHaveLength(9);
     const noProject = all.rows.find((r: { projectSourceId: string | null }) => !r.projectSourceId);

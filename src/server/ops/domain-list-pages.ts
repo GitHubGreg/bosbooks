@@ -936,9 +936,11 @@ export const timeEntriesPage = defineOp({
     const showInvoiceNumbers =
       !ctx.session || ctx.session.member.permissions.modules.invoices === true;
     if (input.window) {
-      // A calendar's days: whole entries, the member's only.
+      // A calendar's days: whole entries, the member's only. With `q` and no dates, every
+      // matching entry (Time Tracking search).
       const ids = filterTimeEntryList(timeEntryListRows(ctx, { from: input.from, to: input.to }), {
         member: input.member,
+        q: input.q,
       }).map((r) => r.sourceId);
       return {
         data: {

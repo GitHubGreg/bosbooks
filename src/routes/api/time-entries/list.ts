@@ -4,8 +4,9 @@ import { apiHandlers, callDbPage } from "../../../server/rpc";
 
 /**
  * GET /api/time-entries/list?member=&q=&status=&project=&sort=&dir=&offset=&limit=&all=1, or
- * ?window=1&from=&to=&member= for a calendar's days: Time Tracking's entries, filtered, sorted and
- * paged on the server (src/server/ops/domain-list-pages.ts).
+ * ?window=1&from=&to=&member= for a calendar's days, or ?window=1&q=&member= for every matching
+ * entry: Time Tracking's entries, filtered, sorted and paged on the server
+ * (src/server/ops/domain-list-pages.ts).
  */
 export const Route = createFileRoute("/api/time-entries/list")({
   server: {

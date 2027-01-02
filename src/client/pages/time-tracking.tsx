@@ -15,6 +15,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Search,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -309,6 +310,22 @@ function useTimeEntriesWindow(range: { from: string; to: string }, member: strin
   });
 }
 
+/** Every matching entry, whole, across every day (Time Tracking search). */
+function fetchTimeEntriesSearch(q: string, member: string): Promise<GenericRow[]> {
+  return apiGet<{ data: { rows: GenericRow[] } }>(timeEntriesUrl({ window: "1", q, member })).then(
+    (r) => r.data.rows,
+  );
+}
+
+function useTimeEntriesSearch(q: string, member: string) {
+  return useQuery({
+    queryKey: ["resources", "timeEntries", "search", q, member],
+    enabled: q.length > 0,
+    queryFn: () => fetchTimeEntriesSearch(q, member),
+    placeholderData: (previous) => previous,
+  });
+}
+
 /**
  * True when the calendar views' entries failed to load and none are shown (#540). Entries already
  * on screen stay when a later refresh fails.
@@ -448,10 +465,15 @@ export function TimeTrackingPage() {
   );
   /** "" = all team members, otherwise a user/identity source id. */
   const [memberFilter, setMemberFilter] = useState<string>("");
+  /** Day/Week/Month search: typing replaces the day picker with matching entries. */
+  const [entrySearch, setEntrySearch] = useState("");
+  const searchQ = entrySearch.trim();
+  const searching = searchQ.length > 0;
   // Entries come from the server, never every entry of large books: the calendars read the days
   // around the selected date, the All list a page at a time, and a summary says the latest day.
   const windowRange = useMemo(() => calendarWindow(selectedDate), [selectedDate]);
   const entriesQuery = useTimeEntriesWindow(windowRange, memberFilter);
+  const searchQuery = useTimeEntriesSearch(searchQ, memberFilter);
   const summaryQuery = useTimeEntriesSummary(memberFilter);
   // The Day, Week and Month views show the failed load with Retry, like the All tab, instead of an
   // empty day and 0:00 totals (#540).
@@ -563,10 +585,12 @@ export function TimeTrackingPage() {
   const cMap = useClientNames(
     useMemo(
       () =>
-        [...(entriesQuery.data ?? []), ...(listQuery.data?.rows ?? [])].map((e) =>
-          String((e as Raw).clientSourceId ?? (e as Raw).projectClientSourceId ?? ""),
-        ),
-      [entriesQuery.data, listQuery.data],
+        [
+          ...(entriesQuery.data ?? []),
+          ...(listQuery.data?.rows ?? []),
+          ...(searchQuery.data ?? []),
+        ].map((e) => String((e as Raw).clientSourceId ?? (e as Raw).projectClientSourceId ?? "")),
+      [entriesQuery.data, listQuery.data, searchQuery.data],
     ),
   );
 
@@ -737,6 +761,15 @@ export function TimeTrackingPage() {
     () => entriesByDate.get(selectedDate) ?? [],
     [entriesByDate, selectedDate],
   );
+  const searchEntries = useMemo(() => searchQuery.data ?? [], [searchQuery.data]);
+  const searchFailed = windowLoadFailed(searchQuery);
+  const searchPending = searching && windowLoading(searchQuery);
+  const retrySearch = () => void searchQuery.refetch();
+  const searchTotalSec = useMemo(
+    () => searchEntries.reduce((s, e) => s + entryDurationSec(e), 0),
+    [searchEntries],
+  );
+  const searchTotalText = (sec: number) => (searchFailed || searchPending ? "—" : formatHMM(sec));
 
   const dayTotalSec = useMemo(
     () => dayEntries.reduce((s, e) => s + entryDurationSec(e), 0),
@@ -865,7 +898,7 @@ export function TimeTrackingPage() {
     if (!rightsOf(e).canEdit) return;
     const date = entryDateISO(e);
     if (date) setSelectedDate(date);
-    setView("Day");
+    if (!searching) setView("Day");
     setShowInlineNew(false);
     setEditingEntryId(e.sourceId);
     setOpenedEntry(e);
@@ -934,7 +967,9 @@ export function TimeTrackingPage() {
   };
 
   const editingEntry = editingEntryId
-    ? [...allEntries, ...(listQuery.data?.rows ?? [])].find((e) => e.sourceId === editingEntryId)
+    ? [...allEntries, ...(listQuery.data?.rows ?? []), ...(searchQuery.data ?? [])].find(
+        (e) => e.sourceId === editingEntryId,
+      )
     : undefined;
   // An entry that runs to or past midnight shows its end as the next morning (11:30 PM – 12:30 AM).
   // From 24 hours up the two times can't give its length, so its end has to be on the same day.
@@ -1718,6 +1753,198 @@ export function TimeTrackingPage() {
     setShowGenerateModal(true);
   };
 
+  /** Day view rows, reused by search results. */
+  const renderDayEntriesTable = (entries: GenericRow[]) => (
+    <table className="tbl tt-day-entries">
+      <tbody>
+        {entries.map((e) => {
+          const dur = entryDurationSec(e);
+          const isBilled = entryIsBilled(e);
+          const isBillable = entryIsBillable(e);
+          const note = entryNote(e);
+          if (e.sourceId === editingEntryId) {
+            return (
+              <tr key={e.sourceId}>
+                <td colSpan={3} style={{ padding: 0 }}>
+                  {renderEntryForm({
+                    onSave: handleSaveEditedEntry,
+                    onCancel: cancelEditEntry,
+                    saving: updateEntry.isPending,
+                    style: { margin: "6px 0" },
+                  })}
+                </td>
+              </tr>
+            );
+          }
+          return (
+            <tr
+              key={e.sourceId}
+              tabIndex={0}
+              title={
+                entryIsOnInvoice(e)
+                  ? rightsOf(e).canEdit
+                    ? "Click to edit service or note (billed fields are locked)"
+                    : undefined
+                  : entryIsLocked(e)
+                    ? "Marked billed — mark it unbilled to edit"
+                    : rightsOf(e).canEdit
+                      ? "Click to edit"
+                      : undefined
+              }
+              style={{ cursor: rightsOf(e).canEdit ? "pointer" : "default" }}
+              onClick={() => startEditEntry(e)}
+              onKeyDown={(ev) => {
+                if (ev.key === "Enter" && ev.target === ev.currentTarget) startEditEntry(e);
+              }}
+            >
+              <td style={{ width: 220 }}>
+                <StackedCell
+                  primary={resolveMemberName(e)}
+                  secondary={formatDate(entryDateISO(e))}
+                />
+              </td>
+              <td>
+                <div style={{ fontWeight: 600, color: "var(--ui-navy)" }}>
+                  {resolveClientName(e)} — {resolveProjectName(e)}
+                </div>
+                <div className="cell-sub tt-note">
+                  <strong>{resolveServiceName(e)}</strong>
+                  {note ? ` · ${note}` : ""}
+                </div>
+              </td>
+              <td className="num" style={{ width: 250 }}>
+                <div
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ textAlign: "right" }}>
+                    <div
+                      style={{
+                        fontWeight: 700,
+                        fontSize: 14.5,
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {formatHMM(dur)}
+                    </div>
+                    {startEndMode && entryStartMin(e, business.timezone) !== null ? (
+                      <div className="cell-sub" style={{ whiteSpace: "nowrap" }}>
+                        {formatClock(entryStartMin(e, business.timezone)!)} –{" "}
+                        {formatClock(entryStartMin(e, business.timezone)! + dur / 60)}
+                      </div>
+                    ) : null}
+                    <StatusBadge
+                      status={isBilled ? "Billed" : isBillable ? "Unbilled" : "Non-Billable"}
+                    />
+                  </div>
+                  <span
+                    style={{ position: "relative", display: "inline-flex" }}
+                    ref={playMenuFor === e.sourceId ? playMenuRef : undefined}
+                  >
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      aria-expanded={
+                        // Older unbilled time opens a menu (Start Today / Resume).
+                        canResume(e) && entryDateISO(e) !== today
+                          ? playMenuFor === e.sourceId
+                          : undefined
+                      }
+                      title={
+                        entryDateISO(e) === today && canResume(e) ? "Resume Timer" : "Start Timer"
+                      }
+                      aria-label="Start or resume a timer for this entry"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        onPlayEntry(e);
+                      }}
+                    >
+                      <Play size={14} />
+                    </button>
+                    {playMenuFor === e.sourceId && (
+                      <div
+                        className="menu"
+                        style={{ right: 0, top: "100%", minWidth: 210 }}
+                        onClick={(ev) => ev.stopPropagation()}
+                      >
+                        <button type="button" onClick={() => timerFromEntry(e, false)}>
+                          <Play size={14} /> Start Timer Today
+                        </button>
+                        <button type="button" onClick={() => timerFromEntry(e, true)}>
+                          <Clock size={14} /> Resume Timer on {formatDayLabel(entryDateISO(e))}
+                        </button>
+                      </div>
+                    )}
+                  </span>
+                  {rightsOf(e).canEdit ? (
+                    <button
+                      type="button"
+                      className="btn ghost sm tt-row-edit"
+                      title="Edit entry"
+                      aria-label="Edit entry"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        startEditEntry(e);
+                      }}
+                    >
+                      <Pencil size={14} />
+                    </button>
+                  ) : null}
+                  {rightsOf(e).canDelete ? (
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      title="Delete entry"
+                      onClick={async (ev) => {
+                        ev.stopPropagation();
+                        if (!window.confirm("Delete this time entry? This cannot be undone."))
+                          return;
+                        try {
+                          await deleteEntry.mutateAsync(e.sourceId);
+                          toast("Time entry deleted", "success");
+                        } catch (err) {
+                          toast(
+                            `Could not delete entry: ${err instanceof Error ? err.message : String(err)}`,
+                            "error",
+                          );
+                        }
+                      }}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  ) : null}
+                </div>
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+
+  const dayColumnHeaders = (
+    <div
+      className="tt-day-head"
+      style={{
+        display: "grid",
+        gridTemplateColumns: "220px 1fr 160px",
+        padding: "8px 12px",
+        borderBottom: "1px solid var(--border-strong)",
+        fontSize: 12,
+        color: "var(--text-muted)",
+      }}
+    >
+      <div>
+        Team Member / <strong style={{ color: "var(--ui-navy)" }}>Date ▲</strong>
+      </div>
+      <div>Client / Project / Service / Note</div>
+      <div style={{ textAlign: "right" }}>Time / Status</div>
+    </div>
+  );
+
   return (
     <>
       {/* Header */}
@@ -1775,7 +2002,10 @@ export function TimeTrackingPage() {
       <SegmentedPillSwitch<ViewMode>
         options={["Day", "Week", "Month", "All"]}
         value={view}
-        onChange={setView}
+        onChange={(next) => {
+          if (next === "All") setEntrySearch("");
+          setView(next);
+        }}
       />
 
       {/* 3-Column Illustrated Onboarding Banner */}
@@ -1819,90 +2049,116 @@ export function TimeTrackingPage() {
             flexWrap: "wrap",
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <button
-              type="button"
-              className="icon-btn"
-              style={{ width: 28, height: 28 }}
-              onClick={() => shiftDate(-1)}
-              aria-label="Previous period"
-            >
-              <ChevronLeft size={18} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              style={{ width: 28, height: 28 }}
-              onClick={() => shiftDate(1)}
-              aria-label="Next period"
-            >
-              <ChevronRight size={18} />
-            </button>
-
-            <span
+          {searching ? (
+            <div
               style={{
                 fontSize: 16,
                 fontWeight: 500,
                 color: "var(--ui-navy)",
-                marginLeft: 2,
+                paddingBottom: 6,
               }}
             >
-              {view === "Month"
-                ? monthCalendar.monthLabel
-                : view === "Week"
-                  ? `${formatDayLabel(weekDays[0].iso)} – ${formatDayLabel(weekDays[6].iso)}`
-                  : formatDayLabel(selectedDate)}
-            </span>
-
-            <CalendarButton
-              className="icon-btn"
-              iconSize={16}
-              label="Choose a date"
-              value={selectedDate}
-              onChange={setSelectedDate}
-            />
-
-            <button type="button" className="btn sm" onClick={() => setSelectedDate(today)}>
-              Today
-            </button>
-
-            {latestEntryDate && latestEntryDate !== selectedDate && (
+              Search results
+            </div>
+          ) : (
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
               <button
                 type="button"
-                className="btn sm"
-                style={{
-                  background: "var(--accent-soft)",
-                  borderColor: "var(--accent-border)",
-                  color: "var(--accent)",
-                }}
-                onClick={jumpToLatestEntry}
-                title="Jump to the most recent day with logged time"
+                className="icon-btn"
+                style={{ width: 28, height: 28 }}
+                onClick={() => shiftDate(-1)}
+                aria-label="Previous period"
               >
-                <Sparkles size={13} /> Jump to Latest Entry
+                <ChevronLeft size={18} />
               </button>
-            )}
-          </div>
-
-          {memberOptions.length > 1 && (
-            <div className="field" style={{ minWidth: 230 }}>
-              <label style={{ fontSize: 12, fontWeight: 500, color: "var(--text-muted)" }}>
-                Hours Logged By
-              </label>
-              <select
-                className="select"
-                aria-label="Hours logged by"
-                value={memberFilter}
-                onChange={(e) => setMemberFilter(e.target.value)}
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 28, height: 28 }}
+                onClick={() => shiftDate(1)}
+                aria-label="Next period"
               >
-                <option value="">All Team Members</option>
-                {memberOptions.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
+                <ChevronRight size={18} />
+              </button>
+
+              <span
+                style={{
+                  fontSize: 16,
+                  fontWeight: 500,
+                  color: "var(--ui-navy)",
+                  marginLeft: 2,
+                }}
+              >
+                {view === "Month"
+                  ? monthCalendar.monthLabel
+                  : view === "Week"
+                    ? `${formatDayLabel(weekDays[0].iso)} – ${formatDayLabel(weekDays[6].iso)}`
+                    : formatDayLabel(selectedDate)}
+              </span>
+
+              <CalendarButton
+                className="icon-btn"
+                iconSize={16}
+                label="Choose a date"
+                value={selectedDate}
+                onChange={setSelectedDate}
+              />
+
+              <button type="button" className="btn sm" onClick={() => setSelectedDate(today)}>
+                Today
+              </button>
+
+              {latestEntryDate && latestEntryDate !== selectedDate && (
+                <button
+                  type="button"
+                  className="btn sm"
+                  style={{
+                    background: "var(--accent-soft)",
+                    borderColor: "var(--accent-border)",
+                    color: "var(--accent)",
+                  }}
+                  onClick={jumpToLatestEntry}
+                  title="Jump to the most recent day with logged time"
+                >
+                  <Sparkles size={13} /> Jump to Latest Entry
+                </button>
+              )}
             </div>
           )}
+
+          <div style={{ display: "flex", alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
+            <div className="search-wrap" style={{ minWidth: 220, maxWidth: 280 }}>
+              <Search />
+              <input
+                className="input"
+                type="search"
+                placeholder="Search"
+                aria-label="Search time entries"
+                value={entrySearch}
+                onChange={(e) => setEntrySearch(e.target.value)}
+              />
+            </div>
+            {memberOptions.length > 1 && (
+              <div className="field" style={{ minWidth: 230 }}>
+                <label style={{ fontSize: 12, fontWeight: 500, color: "var(--text-muted)" }}>
+                  Hours Logged By
+                </label>
+                <select
+                  className="select"
+                  aria-label="Hours logged by"
+                  value={memberFilter}
+                  onChange={(e) => setMemberFilter(e.target.value)}
+                >
+                  <option value="">All Team Members</option>
+                  {memberOptions.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1934,8 +2190,44 @@ export function TimeTrackingPage() {
         </div>
       )}
 
+      {/* Search replaces the day picker and lists matching entries the same way as a day. */}
+      {searching && view !== "All" && (
+        <section>
+          {dayColumnHeaders}
+          {searchFailed && <LoadError what="time entries" onRetry={retrySearch} />}
+          {searchPending && <Loading />}
+          {!searchFailed && !searchPending && searchEntries.length === 0 && (
+            <p className="muted" style={{ padding: "14px 12px", margin: 0 }}>
+              No time entries match “{searchQ}”.
+            </p>
+          )}
+          {searchEntries.length > 0 && renderDayEntriesTable(searchEntries)}
+          <div
+            style={{
+              background: "var(--surface-muted)",
+              borderTop: "1px solid var(--border-strong)",
+              borderBottom: "1px solid var(--border-strong)",
+              padding: "12px 14px",
+              textAlign: "right",
+              fontSize: 14,
+              color: "var(--ui-navy)",
+              marginTop: 4,
+            }}
+          >
+            Search Total: {searchTotalText(searchTotalSec)}
+          </div>
+          <div className="ui-share-feedback" style={{ marginTop: 40 }}>
+            We’d like to hear your thoughts on how we can make Time Tracking better.{" "}
+            <button type="button" onClick={() => setFeedbackOpen(true)}>
+              Share Feedback
+            </button>
+          </div>
+          {feedbackOpen ? <FeedbackModal onClose={() => setFeedbackOpen(false)} /> : null}
+        </section>
+      )}
+
       {/* ==================== 1. DAY VIEW ==================== */}
-      {view === "Day" && (
+      {!searching && view === "Day" && (
         <section>
           {/* Connected 7-Column Week Strip + Total */}
           <div
@@ -2020,23 +2312,7 @@ export function TimeTrackingPage() {
           </div>
 
           {/* Column Headers */}
-          <div
-            className="tt-day-head"
-            style={{
-              display: "grid",
-              gridTemplateColumns: "220px 1fr 160px",
-              padding: "8px 12px",
-              borderBottom: "1px solid var(--border-strong)",
-              fontSize: 12,
-              color: "var(--text-muted)",
-            }}
-          >
-            <div>
-              Team Member / <strong style={{ color: "var(--ui-navy)" }}>Date ▲</strong>
-            </div>
-            <div>Client / Project / Service / Note</div>
-            <div style={{ textAlign: "right" }}>Time / Status</div>
-          </div>
+          {dayColumnHeaders}
 
           {/* Action Bar inside Table: Dashed [+ New Entry] + Bordered [▶ Start Timer] */}
           <div
@@ -2090,183 +2366,7 @@ export function TimeTrackingPage() {
                 : `No time logged on ${formatDayLabel(selectedDate)}.`}
             </p>
           )}
-          {dayEntries.length > 0 && (
-            <table className="tbl tt-day-entries">
-              <tbody>
-                {dayEntries.map((e) => {
-                  const dur = entryDurationSec(e);
-                  const isBilled = entryIsBilled(e);
-                  const isBillable = entryIsBillable(e);
-                  const note = entryNote(e);
-                  if (e.sourceId === editingEntryId) {
-                    return (
-                      <tr key={e.sourceId}>
-                        <td colSpan={3} style={{ padding: 0 }}>
-                          {renderEntryForm({
-                            onSave: handleSaveEditedEntry,
-                            onCancel: cancelEditEntry,
-                            saving: updateEntry.isPending,
-                            style: { margin: "6px 0" },
-                          })}
-                        </td>
-                      </tr>
-                    );
-                  }
-                  return (
-                    <tr
-                      key={e.sourceId}
-                      tabIndex={0}
-                      title={
-                        entryIsOnInvoice(e)
-                          ? rightsOf(e).canEdit
-                            ? "Click to edit service or note (billed fields are locked)"
-                            : undefined
-                          : entryIsLocked(e)
-                            ? "Marked billed — mark it unbilled to edit"
-                            : rightsOf(e).canEdit
-                              ? "Click to edit"
-                              : undefined
-                      }
-                      style={{ cursor: rightsOf(e).canEdit ? "pointer" : "default" }}
-                      onClick={() => startEditEntry(e)}
-                      onKeyDown={(ev) => {
-                        if (ev.key === "Enter" && ev.target === ev.currentTarget) startEditEntry(e);
-                      }}
-                    >
-                      <td style={{ width: 220 }}>
-                        <StackedCell
-                          primary={resolveMemberName(e)}
-                          secondary={formatDate(entryDateISO(e))}
-                        />
-                      </td>
-                      <td>
-                        <div style={{ fontWeight: 600, color: "var(--ui-navy)" }}>
-                          {resolveClientName(e)} — {resolveProjectName(e)}
-                        </div>
-                        <div className="cell-sub tt-note">
-                          <strong>{resolveServiceName(e)}</strong>
-                          {note ? ` · ${note}` : ""}
-                        </div>
-                      </td>
-                      <td className="num" style={{ width: 250 }}>
-                        <div
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: 10,
-                          }}
-                        >
-                          <div style={{ textAlign: "right" }}>
-                            <div
-                              style={{
-                                fontWeight: 700,
-                                fontSize: 14.5,
-                                fontVariantNumeric: "tabular-nums",
-                              }}
-                            >
-                              {formatHMM(dur)}
-                            </div>
-                            {startEndMode && entryStartMin(e, business.timezone) !== null ? (
-                              <div className="cell-sub" style={{ whiteSpace: "nowrap" }}>
-                                {formatClock(entryStartMin(e, business.timezone)!)} –{" "}
-                                {formatClock(entryStartMin(e, business.timezone)! + dur / 60)}
-                              </div>
-                            ) : null}
-                            <StatusBadge
-                              status={
-                                isBilled ? "Billed" : isBillable ? "Unbilled" : "Non-Billable"
-                              }
-                            />
-                          </div>
-                          <span
-                            style={{ position: "relative", display: "inline-flex" }}
-                            ref={playMenuFor === e.sourceId ? playMenuRef : undefined}
-                          >
-                            <button
-                              type="button"
-                              className="btn ghost sm"
-                              aria-expanded={
-                                // Older unbilled time opens a menu (Start Today / Resume).
-                                canResume(e) && entryDateISO(e) !== today
-                                  ? playMenuFor === e.sourceId
-                                  : undefined
-                              }
-                              title={
-                                entryDateISO(e) === today && canResume(e)
-                                  ? "Resume Timer"
-                                  : "Start Timer"
-                              }
-                              aria-label="Start or resume a timer for this entry"
-                              onClick={(ev) => {
-                                ev.stopPropagation();
-                                onPlayEntry(e);
-                              }}
-                            >
-                              <Play size={14} />
-                            </button>
-                            {playMenuFor === e.sourceId && (
-                              <div
-                                className="menu"
-                                style={{ right: 0, top: "100%", minWidth: 210 }}
-                                onClick={(ev) => ev.stopPropagation()}
-                              >
-                                <button type="button" onClick={() => timerFromEntry(e, false)}>
-                                  <Play size={14} /> Start Timer Today
-                                </button>
-                                <button type="button" onClick={() => timerFromEntry(e, true)}>
-                                  <Clock size={14} /> Resume Timer on{" "}
-                                  {formatDayLabel(entryDateISO(e))}
-                                </button>
-                              </div>
-                            )}
-                          </span>
-                          {rightsOf(e).canEdit ? (
-                            <button
-                              type="button"
-                              className="btn ghost sm tt-row-edit"
-                              title="Edit entry"
-                              aria-label="Edit entry"
-                              onClick={(ev) => {
-                                ev.stopPropagation();
-                                startEditEntry(e);
-                              }}
-                            >
-                              <Pencil size={14} />
-                            </button>
-                          ) : null}
-                          {rightsOf(e).canDelete ? (
-                            <button
-                              type="button"
-                              className="btn ghost sm"
-                              title="Delete entry"
-                              onClick={async (ev) => {
-                                ev.stopPropagation();
-                                if (
-                                  !window.confirm("Delete this time entry? This cannot be undone.")
-                                )
-                                  return;
-                                try {
-                                  await deleteEntry.mutateAsync(e.sourceId);
-                                  toast("Time entry deleted", "success");
-                                } catch (err) {
-                                  toast(
-                                    `Could not delete entry: ${err instanceof Error ? err.message : String(err)}`,
-                                    "error",
-                                  );
-                                }
-                              }}
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          ) : null}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
+          {dayEntries.length > 0 && renderDayEntriesTable(dayEntries)}
 
           {/* Gray Footer Bar: Daily Total: X:XX */}
           <div
@@ -2295,7 +2395,7 @@ export function TimeTrackingPage() {
       )}
 
       {/* ==================== 2. WEEK VIEW ==================== */}
-      {view === "Week" && (
+      {!searching && view === "Week" && (
         <section className="card">
           <div className="card-head" style={{ flexWrap: "wrap" }}>
             <h2>Weekly Timesheet</h2>
@@ -2614,7 +2714,7 @@ export function TimeTrackingPage() {
       )}
 
       {/* ==================== 3. MONTH VIEW ==================== */}
-      {view === "Month" && (
+      {!searching && view === "Month" && (
         <section>
           {windowFailed && <LoadError what="time entries" onRetry={retryWindow} />}
           {windowPending && <Loading />}
